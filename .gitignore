@@ -1,0 +1,21 @@
+/*
+!/.gitignore
+!/README.md
+!/FIDELITY.md
+!/MELHORIAS_ATHENAENV.md
+!/PROMPT_MELHORIAS_ATHENAENV.md
+!/PORTING.md
+!/NOTICE
+!/LICENSE.Athena.txt
+!/athena.ini
+!/zombie-cubes.elf
+!/assets/
+!/dist/
+!/native/
+
+/dist/*
+!/dist/BREW_000.05.Zombie Cubes.iso
+
+/native/*
+!/native/*.c
+!/native/*.h

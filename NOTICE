@@ -1,0 +1,5 @@
+Zombie Cubes is an original game by Mayo Games. The supplied APK and its extracted graphics, maps, music and sound effects remain the property of their original authors. No license for those assets is granted by this port. This is a non-commercial fan reconstruction for PlayStation 2.
+
+AthenaENV is copyright Daniel Santos and contributors and is distributed under the MIT license (see LICENSE.Athena.txt). The bundled zombie-cubes.elf contains the native C port built with AthenaENV.
+
+The reference APK (zombie-cubes-free-3-0-4.apk) has SHA-256 aed201e973729fc3321d903d92a58a5b080d439e07b08617c047fd3e7eb0e0b0. Decompiled reference material is used strictly as analysis evidence and is not included in the repository or disc image.
