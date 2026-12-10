@@ -38,7 +38,7 @@ Supports **1 to 4 local players** in offline co-op split-screen via PS2 controll
 - **All 4 campaign maps**: `House`, `Laboratory`, `Plane`, and `Casino`, including map-specific objectives, bosses (`BigZombieCube` and `ZombieAssKicker3000`), minigames (Key, Padlock, Blue Book, Flappy Circle), teleporters, elevator, and original cutscenes/dialogues.
 - **All 13 weapons** (normal & Up-A-Grade versions), weapon crates, random box, crafting & 4 upgradable traps, SuitUpMachine, and 3 Boosters.
 - **Progression & customization**: persistent Memory Card profile (`mc0:/ZOMBIECUBES/profile.bin` with 3D PS2 save icons) & atomic session checkpoint, **47 achievements** with in-game unlock toasts, **28 unlockable skins**, Rank/XP **Skill Points** (`Damage`, `Point Gain`, `Speed`, `Luck`), and permanent menu upgrades (`Weapon Upgrade`, `Luck Upgrade`, `Health Kit`).
-- **Original UI & audio**: 9-patch menus rendered via `athena_image_draw_nine_patch`, batched tile/text rendering via `athena_image_draw_list`, 27 SPU2 ADPCM SFX, and 6 Ogg Vorbis music tracks.
+- **Original UI, 2D lighting & audio**: 9-patch menus rendered via `athena_image_draw_nine_patch`, batched tile/text rendering via `athena_image_draw_list`, dynamic 2D lightmap lighting (`AthenaRenderTarget` + `ATHENA_BLEND_MULTIPLY` + `ATHENA_BLEND_ADDITIVE` halos for players, gunfire, explosions, machines, random box and bosses), 27 SPU2 ADPCM SFX with float-precision attenuation (`athena_sfx_play_ex`), and 6 Ogg Vorbis music tracks.
 
 ## Source code & building
 

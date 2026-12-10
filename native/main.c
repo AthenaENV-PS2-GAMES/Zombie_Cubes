@@ -45,7 +45,9 @@ static AthenaImage *mine_atlas;
 static AthenaImage *generator_image,*upgrade_machine,*upgrade_text;
 static AthenaImage *weapons_atlas,*player_biggun,*machines_atlas,*bookshelf_bg,*menu_logo,*menu_bg,*player_skins,*campaign_atlas;
 static AthenaImage *ui_buttons,*ui_overlay_img,*ui_map_icons,*ui_crafting_text;
-static AthenaImage *ui_slider_bg,*ui_slider_knob,*ui_new_record,*ui_achievements,*ui_box_arrows,*ui_cutscene;
+static AthenaImage *ui_slider_bg,*ui_slider_knob,*ui_new_record,*ui_achievements,*ui_box_arrows,*ui_cutscene,*ui_light_halo;
+static AthenaRenderTarget *lightmap_rt;
+static AthenaImage *lightmap_img;
 static AthenaImage *ui_menu_bgs[4];
 static float ui_bg_scroll,ui_anim_time;
 static int ach_toast_id=-1;
@@ -566,8 +568,90 @@ static void combat_sound(void *context,int effect,float volume){
  CombatAudio *audio=context;
  AthenaSfx *sample=effect==ZC_SOUND_BITE?audio->bite:effect==ZC_SOUND_EXPLOSION?audio->explosion:effect==ZC_SOUND_MINE_BEEP?audio->beep:effect==ZC_SOUND_POWER_ON?audio->power:effect==ZC_SOUND_BUY?audio->buy:effect==ZC_SOUND_BUZZ?audio->buzz:effect==ZC_SOUND_ROBOT_BOOT?audio->robot_boot:effect==ZC_SOUND_ROBOT_LASER?audio->robot_laser:effect==ZC_SOUND_TELEPORT?audio->teleport:effect==ZC_SOUND_DOOR?audio->door:audio->hit;
  int percent=(int)lroundf(volume*100),channel=-1;
- if(sample){athena_sfx_set_volume(sample,percent);channel=athena_sfx_play(sample,-1);}
+ if(sample)channel=athena_sfx_play_ex(sample,-1,volume,0.f);
  if(audio->trace||channel<0){printf("ZC_SOUND effect=%d volume=%d channel=%d\n",effect,percent,channel);fflush(stdout);}
+}
+static void push_light(prim_tex_sprite *list,int *n,int max_n,float wx,float wy,float rad,float sx_k,float sy_k,float ox,float oy,Color col){
+    if(*n>=max_n)return;
+    int mh=zc_map_height();
+    float cx=ox+(wx-camera_x)*sx_k,cy=oy+(mh*32-wy-camera_y)*sy_k;
+    float rw=rad*2.f*sx_k,rh=rad*2.f*sy_k;
+    if(cx+rw*.5f<ox||cx-rw*.5f>ox+256.f/sx_k*sx_k+640.f)return;
+    list[(*n)++]=(prim_tex_sprite){cx-rw*.5f,cy-rh*.5f,0.f,0.f,rw,rh,64.f,64.f,col};
+}
+static void draw_world_lighting(const ZCWorld *w,const ZCGame *p1,const ZCGame *extras,int nplayers,int rx,int ry,int rw,int rh){
+    if(!lightmap_rt||!lightmap_img||!ui_light_halo)return;
+    prim_tex_sprite lm[96],glow[48];
+    int lmn=0,gn=0;
+    float lmx=vp_sx*(256.f/(float)rw),lmy=vp_sy*(256.f/(float)rh);
+    const ZCMapDef *def=zc_campaign_map_def(w->map_id);
+    Color c_plr=athena_color_new(128,128,128,112);
+    Color c_bul=athena_color_new(120,115,90,85);
+    Color c_exp=athena_color_new(128,110,80,128);
+    Color c_drp=athena_color_new(105,105,105,78);
+    Color c_mch=athena_color_new(112,108,95,88);
+    if(p1->hp>0)push_light(lm,&lmn,96,p1->x+16.f,p1->y+16.f,200.f,lmx,lmy,0.f,0.f,c_plr);
+    for(int pi=0;pi<nplayers-1&&pi<3;pi++)if(extras[pi].hp>0)
+        push_light(lm,&lmn,96,extras[pi].x+16.f,extras[pi].y+16.f,200.f,lmx,lmy,0.f,0.f,c_plr);
+    for(int i=0;i<ZC_BULLETS;i++){
+        const ZCBullet *b=&p1->bullets[i];
+        if(b->active){
+            push_light(lm,&lmn,96,b->x,b->y,52.f,lmx,lmy,0.f,0.f,c_bul);
+            if(b->bullet_type==ZC_BULLET_BLUE_LASER)push_light(glow,&gn,48,b->x,b->y,42.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(25,75,128,55));
+            else if(b->bullet_type==ZC_BULLET_LASER)push_light(glow,&gn,48,b->x,b->y,42.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(128,30,25,55));
+        }else if(b->exploding){
+            push_light(lm,&lmn,96,b->x,b->y,150.f,lmx,lmy,0.f,0.f,c_exp);
+            push_light(glow,&gn,48,b->x,b->y,110.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(128,64,16,64));
+        }
+    }
+    for(const ZCDrop *d=w->drops;d;d=d->next)push_light(lm,&lmn,96,d->x+16.f,d->y+16.f,96.f,lmx,lmy,0.f,0.f,c_drp);
+    for(const ZCBarrel *b=w->barrels;b;b=b->next)if(b->exploding){
+        push_light(lm,&lmn,96,b->x+16.f,b->y+16.f,160.f,lmx,lmy,0.f,0.f,c_exp);
+        push_light(glow,&gn,48,b->x+16.f,b->y+16.f,120.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(128,60,15,68));
+    }
+    for(const ZCMine *m=w->mines;m;m=m->next)if(m->state.exploding){
+        push_light(lm,&lmn,96,m->state.x+16.f,m->state.y+16.f,160.f,lmx,lmy,0.f,0.f,c_exp);
+        push_light(glow,&gn,48,m->state.x+16.f,m->state.y+16.f,120.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(128,60,15,68));
+    }
+    if(w->upgrades.power){
+        push_light(lm,&lmn,96,def->up_a_grade.x+32.f,def->up_a_grade.y+20.f,150.f,lmx,lmy,0.f,0.f,c_mch);
+        push_light(glow,&gn,48,def->up_a_grade.x+32.f,def->up_a_grade.y+20.f,100.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(115,105,15,36));
+    }
+    push_light(lm,&lmn,96,def->suit_up.x+32.f,def->suit_up.y+20.f,140.f,lmx,lmy,0.f,0.f,c_mch);
+    push_light(lm,&lmn,96,def->power_booster.x+32.f,def->power_booster.y+20.f,130.f,lmx,lmy,0.f,0.f,c_mch);
+    push_light(lm,&lmn,96,def->trap_booster.x+32.f,def->trap_booster.y+20.f,130.f,lmx,lmy,0.f,0.f,c_mch);
+    push_light(lm,&lmn,96,def->ammo_booster.x+32.f,def->ammo_booster.y+20.f,130.f,lmx,lmy,0.f,0.f,c_mch);
+    for(int i=0;i<w->crate_count&&i<ZC_MAX_CRATES;i++)if(w->crates[i].random_box){
+        push_light(lm,&lmn,96,w->crates[i].x+32.f,w->crates[i].y+20.f,140.f,lmx,lmy,0.f,0.f,c_mch);
+        push_light(glow,&gn,48,w->crates[i].x+32.f,w->crates[i].y+20.f,96.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(20,55,128,40));
+    }
+    for(const ZCWorldEnemy *en=w->enemies;en;en=en->next)if(!en->enemy.state.dead&&(en->is_boss||en->enemy.state.type==1)){
+        float r=en->is_boss?130.f:84.f;
+        push_light(lm,&lmn,96,en->enemy.state.x+16.f,en->enemy.state.y+16.f,r,lmx,lmy,0.f,0.f,c_mch);
+        if(en->is_boss)push_light(glow,&gn,48,en->enemy.state.x+48.f,en->enemy.state.y+48.f,110.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(18,118,24,45));
+    }
+    if(w->robot.active&&!w->robot.dead){
+        push_light(lm,&lmn,96,w->robot.x+16.f,w->robot.y+16.f,130.f,lmx,lmy,0.f,0.f,c_mch);
+        push_light(glow,&gn,48,w->robot.x+16.f,w->robot.y+16.f,96.f,vp_sx,vp_sy,(float)rx,(float)ry,athena_color_new(128,25,25,45));
+    }
+    /* 1. Build 256x256 offscreen lightmap in VRAM */
+    int amb=w->upgrades.power?94:74;
+    athena_graphics_set_render_target(lightmap_rt);
+    athena_graphics_clear_target(athena_color_new(amb,amb,amb,128));
+    athena_graphics_set_blend_mode(ATHENA_BLEND_ADDITIVE);
+    if(lmn>0)athena_image_draw_list(ui_light_halo,0.f,0.f,lm,lmn);
+    athena_graphics_set_render_target(NULL);
+    athena_render_target_bake_alpha(lightmap_rt);
+    /* 2. Composite lightmap over viewport with hardware GS MULTIPLY */
+    athena_view_set_clip(rx,ry,rw,rh);
+    athena_graphics_set_blend_mode(ATHENA_BLEND_MULTIPLY);
+    athena_image_draw(lightmap_img,(float)rx,(float)ry,(float)rw,(float)rh,0,0,256,256,0,white);
+    /* 3. Additive colored halos for explosions, lasers, machines & bosses */
+    if(gn>0){
+        athena_graphics_set_blend_mode(ATHENA_BLEND_ADDITIVE);
+        athena_image_draw_list(ui_light_halo,0.f,0.f,glow,gn);
+    }
+    athena_graphics_set_blend_mode(ATHENA_BLEND_ALPHA);
 }
 static void draw_shot_impact(void *context,int frame,float x,float y){
     (void)context;world_image(shot_impact,(frame%8)*32,(frame/8)*32,32,32,x,y,64,64,0);
@@ -749,6 +833,12 @@ static int run_game(int fixture){
     ui_slider_bg=image("assets/ui/slider-bg.png");ui_slider_knob=image("assets/ui/slider-knob.png");
     ui_new_record=image("assets/ui/new-record.png");ui_achievements=image("assets/ui/achievements.png");
     ui_box_arrows=image("assets/ui/box-arrows.png");ui_cutscene=image("assets/ui/cutscene-ui.png");
+    ui_light_halo=image("assets/ui/light-halo.png");
+    lightmap_rt=athena_render_target_create(256,256,GS_PSM_CT32);
+    if(lightmap_rt){
+        athena_render_target_set_filter(lightmap_rt,GS_FILTER_LINEAR);
+        lightmap_img=athena_image_from_render_target(lightmap_rt);
+    }
     for(int i=0;i<4;i++){char bpath[64];snprintf(bpath,sizeof bpath,"assets/ui/menu-bg-%d.png",i);ui_menu_bgs[i]=image(bpath);}
     mine_atlas=image("assets/mines.png");if(!mine_atlas)return 1;
     floor_trap_atlas=image("assets/floor-traps.png");if(!floor_trap_atlas)return 1;
@@ -1561,6 +1651,7 @@ static int run_game(int fixture){
             draw_upgrade_machine(&world,pass==0?dt:0.f);
             draw_weapon_crates_top(&world,&game);
             layers(3,5);
+            draw_world_lighting(&world,&game,extra_players,num_players,(int)vp_x,(int)vp_y,(int)vp_w,(int)vp_h);
             draw_weapon_crates_text(&world,&game);
             zc_world_render_barrels(&world,(pass>0||(fixture==17&&barrel_stage==2))?0.f:dt,draw_barrel,NULL);
             draw_enemy_warnings(&world,pass==0?&game:&extra_players[pass-1]);
