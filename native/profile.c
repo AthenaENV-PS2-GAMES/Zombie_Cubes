@@ -8,7 +8,7 @@
 
 #define PROFILE_MAGIC 0x5a435052u
 #define PROFILE_VERSION 3u
-#define PROFILE_PATH "/ZOMBIECUBES/profile.bin"
+#define PROFILE_FILE "profile.bin"
 
 /* All 47 original achievements from Achievements.java & achievementSpriteSheet.png.
  * Indices 0..13 preserve compatibility with existing host profile tests. */
@@ -229,25 +229,19 @@ void zc_profile_record_match(ZCProfile *p, int map_id, int difficulty, int wave,
 #ifndef ZC_HOST_PROFILE_ONLY
 int zc_profile_save(const ZCProfile *p) {
     if (!p) return -1;
-    int rc = zc_save_prepare_dir();
-    if (rc < 0) return rc;
     ZCProfile copy = *p;
     copy.magic = PROFILE_MAGIC;
     copy.version = PROFILE_VERSION;
     copy.size = sizeof copy;
     copy.checksum = profile_hash(&copy);
-    AthenaMemcardWriteOptions opt = {.create_dirs = true, .atomic = true};
-    rc = athena_memcard_write_file(0, PROFILE_PATH, &copy, sizeof copy, &opt);
-    return rc < 0 ? rc : 0;
+    return zc_save_write_file(PROFILE_FILE, &copy, sizeof copy);
 }
 
 int zc_profile_load(ZCProfile *p) {
     if (!p) return -1;
-    int rc = athena_memcard_prepare();
-    if (rc < 0) return rc;
     void *data = NULL;
     size_t n = 0;
-    rc = athena_memcard_read_file(0, PROFILE_PATH, &data, &n, NULL, NULL);
+    int rc = zc_save_read_file(PROFILE_FILE, &data, &n);
     if (rc < 0) return rc;
     if (n != sizeof(ZCProfile)) { free(data); return ATHENA_MEMCARD_ERR_IO; }
     ZCProfile tmp;

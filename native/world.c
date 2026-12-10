@@ -197,12 +197,14 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
             if(w->campaign.plane_timer<=0){w->campaign.plane_timer=0;g->hp=0;if(w->player_death)w->player_death(w->player_death_context,1);}
         }
     }
-    if(g->hp>0&&input.action)for(int i=0;i<def->box_count&&i<4;i++){
+    if(g->hp>0&&input.action)for(int i=0;i<def->box_count&&i<8;i++){
         float x=def->boxes[i].x,y=def->boxes[i].y;
         if(!(w->crafting.opened&(1u<<i))&&overlaps(x-16,y-16,64,g->x,g->y,32)){
             int item=zc_crafting_material(random_value(w,7)+1);
             if(w->crafting.materials[item]<2147483647)w->crafting.materials[item]++;
-            w->crafting.opened|=1u<<i;w->crafting.item[i]=item+1;w->crafting.rise[i]=0;w->crafting.timer[i]=g->time;
+            w->crafting.opened|=1u<<i;
+            if(i<4){w->crafting.item[i]=item+1;w->crafting.rise[i]=0;w->crafting.timer[i]=g->time;}
+            if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);
         }
     }
     if(w->map_id==ZC_MAP_HOUSE){
@@ -212,7 +214,7 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
         for(int i=0;i<def->door_count;i++){
             if(w->campaign.open_doors&(1u<<i))continue;
             const ZCMapDoor *d=&def->doors[i];
-            if(!overlaps(d->x-20,d->y-20,80,g->x,g->y,32))continue;
+            if(!overlaps(d->x-12,d->y-12,56,g->x,g->y,32))continue;
             if(d->key_bit){
                 if(w->campaign.keys_held&(uint32_t)d->key_bit){
                     w->campaign.keys_held&=~(uint32_t)d->key_bit;
@@ -474,7 +476,18 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
             int roll=random_value(w,100)+1,type=0;if(roll>=85||w->round%5==0)type=random_value(w,7)+1;
             if(zc_world_add(w,type,w->wave.enemy_hp,spawn[i][0],spawn[i][1])){ZCWorldEnemy *last=w->enemies;while(last->next)last=last->next;last->enemy.state.floor=spawn[i][1]==2784?2:1;w->left--;}
         }else if(def->spawn_count>0){
-            int i=random_value(w,(uint32_t)def->spawn_count);
+            /* Prefer spawns on the floor of any alive player so zombies actually reach them. */
+            int cand[16],ncand=0;
+            for(int s=0;s<def->spawn_count&&s<16;s++){
+                int sf=def->spawns[s].floor;
+                int match=(g->hp>0&&g->floor==sf);
+                if(!match&&w->extra_players){
+                    for(int pi=0;pi<w->extra_player_count;pi++)
+                        if(w->extra_players[pi].hp>0&&w->extra_players[pi].floor==sf){match=1;break;}
+                }
+                if(match)cand[ncand++]=s;
+            }
+            int i=ncand>0?cand[random_value(w,(uint32_t)ncand)]:(int)random_value(w,(uint32_t)def->spawn_count);
             int roll=random_value(w,100)+1,type=0;if(roll>=85||w->round%5==0)type=random_value(w,7)+1;
             if(zc_world_add(w,type,w->wave.enemy_hp,def->spawns[i].x,def->spawns[i].y)){ZCWorldEnemy *last=w->enemies;while(last->next)last=last->next;last->enemy.state.floor=def->spawns[i].floor;w->left--;}
         }
@@ -723,36 +736,102 @@ int zc_world_step_extra_player(ZCWorld *w,ZCGame *p1,ZCGame *gp,ZCInput input){
     }
    }
   }
-  /* 4. Doors & Weapon Crates interaction on X */
+  /* 4. Material boxes, Doors, Map Objects, Machines & Weapon Crates interaction on X */
   if(input.action){
+   for(int i=0;i<def->box_count&&i<8;i++){
+    float bx=def->boxes[i].x,by=def->boxes[i].y;
+    if(!(w->crafting.opened&(1u<<i))&&overlaps(bx-16,by-16,64,gp->x,gp->y,32)){
+     int item=zc_crafting_material(random_value(w,7)+1);
+     if(w->crafting.materials[item]<2147483647)w->crafting.materials[item]++;
+     w->crafting.opened|=1u<<i;
+     if(i<4){w->crafting.item[i]=item+1;w->crafting.rise[i]=0;w->crafting.timer[i]=gp->time;}
+     if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);
+    }
+   }
    if(w->map_id==ZC_MAP_HOUSE){
     uint32_t old_doors=p1->objects.open_doors;
     for(int id=1;id<=9;id++){
-     const ZCHouseDoor *hd=&zc_house_doors[id-1];
-     if(!hd->key&&!hd->lock)zc_house_door_action(&p1->objects,id,gp->x,gp->y,&gp->points);
+     ZCDoorResult dr=zc_house_door_action(&p1->objects,id,gp->x,gp->y,&gp->points);
+     if((dr==ZC_DOOR_NO_KEY||dr==ZC_DOOR_NO_POINTS)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
     }
     gp->objects=p1->objects;
     if(p1->objects.open_doors!=old_doors&&w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
+    if(w->upgrades.power&&!p1->bookshelf_moved&&overlaps(1302,1398,64,gp->x,gp->y,32)){
+     w->bookshelf_pending=1;
+    }
    }else{
     for(int i=0;i<def->door_count;i++){
      if(w->campaign.open_doors&(1u<<i))continue;
      const ZCMapDoor *d=&def->doors[i];
-     if(!overlaps(d->x-20,d->y-20,80,gp->x,gp->y,32))continue;
-     if(d->key_bit&&(w->campaign.keys_held&(uint32_t)d->key_bit)){
-      w->campaign.keys_held&=~(uint32_t)d->key_bit;
-      w->campaign.open_doors|=1u<<i;
-      int tx=(int)d->x/32,ty=(int)d->y/32;
-      zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
-      if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
-     }else if(!d->key_bit&&gp->points>=d->cost){
+     if(!overlaps(d->x-12,d->y-12,56,gp->x,gp->y,32))continue;
+     if(d->key_bit){
+      if(w->campaign.keys_held&(uint32_t)d->key_bit){
+       w->campaign.keys_held&=~(uint32_t)d->key_bit;
+       w->campaign.open_doors|=1u<<i;
+       int tx=(int)d->x/32,ty=(int)d->y/32;
+       zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
+       if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
+      }else if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+     }else if(gp->points>=d->cost){
       gp->points-=d->cost;w->campaign.open_doors|=1u<<i;
       int tx=(int)d->x/32,ty=(int)d->y/32;
       zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
       if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
+     }else if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+    }
+    if(w->map_id==ZC_MAP_LAB){
+     if(!w->upgrades.power&&overlaps(2294,662,52,gp->x,gp->y,32)){
+      if(w->campaign.fuses_held>=3){w->campaign.fuses_held=0;w->upgrades.power=1;w->campaign.teleporter_active=15;if(w->sound)w->sound(w->sound_context,ZC_SOUND_POWER_ON,1.f);}
+      else if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+     }
+     if(!w->campaign.blackboard_solved&&overlaps(3436,684,72,gp->x,gp->y,32)){
+      w->campaign.blackboard_solved=1;if(w->sound)w->sound(w->sound_context,ZC_SOUND_POWER_ON,1.f);
      }
     }
+    if(w->map_id==ZC_MAP_PLANE){
+     if(overlaps(1904,2576,48,gp->x,gp->y,32))w->campaign.note_open=1;
+     else if(!w->campaign.flappy_beat&&overlaps(1968,2608,48,gp->x,gp->y,32)){
+      w->campaign.flappy_active=1;w->campaign.flappy_y=240;w->campaign.flappy_vy=0;w->campaign.flappy_wall_x=520;w->campaign.flappy_gap_y=200;w->campaign.flappy_score=0;
+     }
+     else if(w->campaign.plane_going_down&&!w->campaign.autopilot_done&&overlaps(592,2544,48,gp->x,gp->y,32)){
+      w->campaign.autopilot_done=1;w->campaign.plane_going_down=0;w->map_completed=1;w->boss_defeated=1;zc_game_add_points(gp,5000);
+      if(w->sound)w->sound(w->sound_context,ZC_SOUND_POWER_ON,1.f);
+     }
+    }
+    if(w->map_id==ZC_MAP_CASINO){
+     static const float elev[6][2]={{640,992},{1856,992},{3072,992},{608,2240},{2016,2240},{768,3488}};
+     for(int i=0;i<6;i++)if(overlaps(elev[i][0]-16,elev[i][1]-16,48,gp->x,gp->y,32)){w->campaign.elevator_open=1;w->campaign.elevator_cursor=0;break;}
+    }
    }
+   if(!p1->objects.pending_door)zc_world_start_generator(w,gp);
    int mag_level=(gp->boosters&4)?5:0;
+   if(!p1->objects.pending_door){
+    if(overlaps(def->suit_up.x-32,def->suit_up.y-8,96,gp->x,gp->y,32)&&gp->y<def->suit_up.y+56&&gp->y+32>def->suit_up.y-8){
+     if(gp->points>=2500&&gp->power.armor!=2){gp->points-=2500;zc_game_collect_power(gp,6);if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
+     else if(gp->power.armor!=2&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+    }
+    if(overlaps(def->power_booster.x-16,def->power_booster.y-8,64,gp->x,gp->y,32)){
+     if(!(gp->boosters&1)&&gp->points>=5000){gp->points-=5000;gp->boosters|=1;gp->power.time_level=6;gp->power.health_level=1;gp->power.speed_level=5;gp->power.chance_level=5;if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
+     else if(!(gp->boosters&1)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+    }
+    if(overlaps(def->trap_booster.x-16,def->trap_booster.y-8,64,gp->x,gp->y,32)){
+     if(!(gp->boosters&2)&&gp->points>=5000){gp->points-=5000;gp->boosters|=2;for(int i=0;i<4;i++)w->upgrades.level[i]=5;if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
+     else if(!(gp->boosters&2)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+    }
+    if(overlaps(def->ammo_booster.x-16,def->ammo_booster.y-8,64,gp->x,gp->y,32)){
+     if(!(gp->boosters&4)&&gp->points>=5000){
+      gp->points-=5000;gp->boosters|=4;mag_level=5;
+      for(int s=0;s<gp->weapons.count;s++){
+       const ZCWeaponSpec *sp=zc_weapon_spec(gp->weapons.slots[s].id);
+       int base=gp->weapons.slots[s].upgraded?sp->up_max_reserve:sp->max_reserve;
+       if(!(gp->weapons.slots[s].id==ZC_WEP_BAZOOKA&&gp->weapons.slots[s].upgraded))
+        gp->weapons.slots[s].reserve=base+base/2;
+      }
+      zc_game_sync_weapon(gp);
+      if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);
+     }else if(!(gp->boosters&4)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+    }
+   }
    for(int i=0;i<w->crate_count&&i<ZC_MAX_CRATES;i++){
     ZCWeaponCrate *c=&w->crates[i];
     if(zc_weapon_crate_in_range(c,gp->x,gp->y)){

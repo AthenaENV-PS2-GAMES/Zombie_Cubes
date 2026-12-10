@@ -6,7 +6,8 @@
 #include <string.h>
 #include <math.h>
 #include <stddef.h>
-#define DIR "/ZOMBIECUBES"
+#define DIR "/BREW-00005-ZC"
+#define LEGACY_DIR "/ZOMBIECUBES"
 /* Versioned checkpoint for the implemented player/pistol slice. Extend with
  * all world/entity state before exposing as the original full-game SaveInfo. */
 typedef struct {uint32_t magic,version,size,checksum;ZCGame game;} Record;
@@ -18,6 +19,42 @@ typedef struct {
  Bullet8 bullets[ZC_BULLETS];ZCHouseObjects objects;ZCPowerState power;
 } Game8;
 typedef struct {uint32_t magic,version,size,checksum;Game8 game;} Record8;
+static int active_port=-1;
+static int format_tried[ATHENA_MEMCARD_PORTS];
+static int dir_prepared=0;
+static int dir_prepared_port=-1;
+
+int zc_save_active_port(void){
+    int rc=athena_memcard_prepare();
+    if(rc<0){active_port=-1;dir_prepared=0;return rc;}
+    for(int p=0;p<ATHENA_MEMCARD_PORTS;p++){
+        AthenaMemcardInfo info;
+        if(athena_memcard_get_info(p,&info)==ATHENA_MEMCARD_OK&&
+           info.type==ATHENA_MEMCARD_TYPE_PS2&&info.formatted){
+            if(active_port!=p)dir_prepared=0;
+            active_port=p;
+            return p;
+        }
+    }
+    for(int p=0;p<ATHENA_MEMCARD_PORTS;p++){
+        if(format_tried[p])continue;
+        AthenaMemcardInfo info;
+        if(athena_memcard_get_info(p,&info)==ATHENA_MEMCARD_OK&&
+           info.type==ATHENA_MEMCARD_TYPE_PS2&&!info.formatted){
+            format_tried[p]=1;
+            int fr=athena_memcard_format(p);
+            if(fr==ATHENA_MEMCARD_OK){
+                active_port=p;
+                dir_prepared=0;
+                return p;
+            }
+        }
+    }
+    active_port=-1;
+    dir_prepared=0;
+    return ATHENA_MEMCARD_ERR_NO_CARD;
+}
+
 static uint32_t game_hash(const void *data,size_t size){
  const unsigned char *p=data;uint32_t h=2166136261u;
  for(size_t i=0;i<size;i++)h=(h^p[i])*16777619u;
@@ -34,45 +71,62 @@ static FILE *open_icon_source(const char *name){
     }
     return NULL;
 }
-static int icon_file(const char *name){
+static int icon_file(int port,const char *name){
     char target[80];snprintf(target,sizeof target,DIR "/%s",name);
     FILE *f=open_icon_source(name);if(!f)return ATHENA_MEMCARD_ERR_IO;
     if(fseek(f,0,SEEK_END)){fclose(f);return ATHENA_MEMCARD_ERR_IO;}long n=ftell(f);rewind(f);
     if(n<=0||n>1048576){fclose(f);return ATHENA_MEMCARD_ERR_IO;}
     void *data=malloc(n);if(!data){fclose(f);return ATHENA_MEMCARD_ERR_MEMORY;}
     if(fread(data,1,n,f)!=(size_t)n){free(data);fclose(f);return ATHENA_MEMCARD_ERR_IO;}fclose(f);
-    AthenaMemcardWriteOptions opt={.create_dirs=true,.atomic=true};int rc=athena_memcard_write_file(0,target,data,n,&opt);free(data);return rc<0?rc:0;
+    AthenaMemcardWriteOptions opt={.create_dirs=true,.atomic=true};int rc=athena_memcard_write_file(port,target,data,n,&opt);free(data);return rc<0?rc:0;
 }
-static int dir_prepared=0;
 static int prepare_directory(void){
-    int rc=athena_memcard_prepare();if(rc<0){dir_prepared=0;return rc;}
-    if(dir_prepared){
+    int port=zc_save_active_port();if(port<0)return port;
+    if(dir_prepared&&dir_prepared_port==port){
         /* Verify icon.sys still exists in case the Memory Card was swapped */
         void *probe=NULL;size_t pn=0;
-        if(athena_memcard_read_file(0,DIR "/icon.sys",&probe,&pn,NULL,NULL)>=0&&pn==ATHENA_MEMCARD_ICON_SYS_SIZE){
+        if(athena_memcard_read_file(port,DIR "/icon.sys",&probe,&pn,NULL,NULL)>=0&&pn==ATHENA_MEMCARD_ICON_SYS_SIZE){
             free(probe);return 0;
         }
         free(probe);
         dir_prepared=0;
     }
-    if((rc=icon_file("idle.ico"))<0||(rc=icon_file("delete.ico"))<0)return rc;
+    int rc;
+    if((rc=icon_file(port,"idle.ico"))<0||(rc=icon_file(port,"delete.ico"))<0)return rc;
     AthenaMemcardIconSys icon;athena_memcard_icon_sys_defaults(&icon);
     icon.title="Zombie Cubes";icon.icon="idle.ico";icon.copy_icon="idle.ico";icon.delete_icon="delete.ico";
     unsigned char data[ATHENA_MEMCARD_ICON_SYS_SIZE];rc=athena_memcard_build_icon_sys(&icon,data);if(rc<0)return rc;
-    AthenaMemcardWriteOptions opt={.create_dirs=true,.atomic=true};rc=athena_memcard_write_file(0,DIR "/icon.sys",data,sizeof data,&opt);if(rc<0)return rc;
+    AthenaMemcardWriteOptions opt={.create_dirs=true,.atomic=true};rc=athena_memcard_write_file(port,DIR "/icon.sys",data,sizeof data,&opt);if(rc<0)return rc;
     dir_prepared=1;
+    dir_prepared_port=port;
     return 0;
 }
 int zc_save_prepare_dir(void){
     return prepare_directory();
 }
-int zc_save(const ZCGame *g){
+int zc_save_read_file(const char *name,void **data,size_t *size){
+    int port=zc_save_active_port();if(port<0)return port;
+    char path[96];
+    snprintf(path,sizeof path,DIR "/%s",name);
+    int rc=athena_memcard_read_file(port,path,data,size,NULL,NULL);
+    if(rc>=0)return 0;
+    snprintf(path,sizeof path,LEGACY_DIR "/%s",name);
+    rc=athena_memcard_read_file(port,path,data,size,NULL,NULL);
+    return rc<0?rc:0;
+}
+int zc_save_write_file(const char *name,const void *data,size_t size){
     int rc=prepare_directory();if(rc<0)return rc;
+    char path[96];
+    snprintf(path,sizeof path,DIR "/%s",name);
     AthenaMemcardWriteOptions opt={.create_dirs=true,.atomic=true};
+    rc=athena_memcard_write_file(active_port,path,data,size,&opt);
+    return rc<0?rc:0;
+}
+int zc_save(const ZCGame *g){
     Record r={0};r.magic=0x5a435331;r.version=10;r.size=sizeof r;r.game=*g;
     for(int i=0;i<ZC_BULLETS;i++)memset(r.game.bullets[i].hit_enemies,0,sizeof r.game.bullets[i].hit_enemies);
     r.checksum=checksum(&r);
-    rc=athena_memcard_write_file(0,DIR "/checkpoint.bin",&r,sizeof r,&opt);return rc<0?rc:0;
+    return zc_save_write_file("checkpoint.bin",&r,sizeof r);
 }
 static int valid_record(const Record *r){
     const ZCGame *v=&r->game;
@@ -120,8 +174,8 @@ static int decode_record(const void *data,size_t size,Record *out){
  return valid_record(out);
 }
 int zc_load(ZCGame *g){
- int rc=athena_memcard_prepare();if(rc<0)return rc;void *data=NULL;size_t n=0;
- rc=athena_memcard_read_file(0,DIR "/checkpoint.bin",&data,&n,NULL,NULL);if(rc<0)return rc;
+ void *data=NULL;size_t n=0;
+ int rc=zc_save_read_file("checkpoint.bin",&data,&n);if(rc<0)return rc;
  Record r;int ok=decode_record(data,n,&r);free(data);if(!ok)return ATHENA_MEMCARD_ERR_IO;
  *g=r.game;return 0;
 }
@@ -147,13 +201,12 @@ int zc_save_session(const ZCGame *g,const ZCWorld *w){
     memcpy(data,&header,sizeof header);memcpy(data+sizeof header,&r,sizeof r);
     memcpy(data+sizeof header+sizeof r,world_data,world_size);free(world_data);
     header.checksum=session_hash(data,size);memcpy(data,&header,sizeof header);
-    int rc=prepare_directory();
-    if(rc>=0){AthenaMemcardWriteOptions opt={.create_dirs=true,.atomic=true};rc=athena_memcard_write_file(0,DIR "/session.bin",data,size,&opt);}
+    int rc=zc_save_write_file("session.bin",data,size);
     free(data);return rc<0?rc:0;
 }
 int zc_load_session(ZCGame *g,ZCWorld *w){
-    int rc=athena_memcard_prepare();if(rc<0)return rc;void *data=NULL;size_t size=0;
-    rc=athena_memcard_read_file(0,DIR "/session.bin",&data,&size,NULL,NULL);if(rc<0)return rc;
+    void *data=NULL;size_t size=0;
+    int rc=zc_save_read_file("session.bin",&data,&size);if(rc<0)return rc;
     if(size<sizeof(SessionHeader)+16){free(data);return ATHENA_MEMCARD_ERR_IO;}
     SessionHeader h;Record r;memcpy(&h,data,sizeof h);
     int ok=h.magic==0x5a435345&&h.version==1&&h.player_size>=16&&h.player_size<=size-sizeof h&&
@@ -165,10 +218,15 @@ int zc_load_session(ZCGame *g,ZCWorld *w){
 
 /* GameScreen.doGameOver clears the resumable run, retaining profile data. */
 int zc_forget_session(void){
- int rc=athena_memcard_prepare();if(rc<0)return rc;
- int first=athena_memcard_remove(0,DIR "/session.bin",false,NULL,NULL);
- int second=athena_memcard_remove(0,DIR "/checkpoint.bin",false,NULL,NULL);
- if(first<0&&first!=ATHENA_MEMCARD_ERR_NOT_FOUND)return first;
- if(second<0&&second!=ATHENA_MEMCARD_ERR_NOT_FOUND)return second;
- return 0;
+ int port=zc_save_active_port();if(port<0)return port;
+ static const char *const paths[]={
+  DIR "/session.bin",DIR "/checkpoint.bin",
+  LEGACY_DIR "/session.bin",LEGACY_DIR "/checkpoint.bin"
+ };
+ int err=0;
+ for(size_t i=0;i<sizeof(paths)/sizeof(paths[0]);i++){
+  int rc=athena_memcard_remove(port,paths[i],false,NULL,NULL);
+  if(rc<0&&rc!=ATHENA_MEMCARD_ERR_NOT_FOUND&&err==0)err=rc;
+ }
+ return err;
 }

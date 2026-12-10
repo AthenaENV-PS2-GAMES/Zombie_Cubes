@@ -30,7 +30,12 @@ void zc_damage_numbers_step(ZCDamageNumbers *n,float delta){
 }
 void zc_damage_number_text(float damage,char *text,size_t size){
  if(!text||!size)return;
- if(fmodf(damage,1.f)==0){snprintf(text,size,"%.0f",(double)damage);return;}
- /* Smallest significant-digit count that round-trips this float. */
- for(int digits=1;digits<=9;digits++){snprintf(text,size,"%.*g",digits,(double)damage);if(strtof(text,NULL)==damage)return;}
+ float rounded=roundf(damage*100.f)/100.f;
+ snprintf(text,size,"%.2f",(double)rounded);
+ char *dot=strchr(text,'.');
+ if(dot){
+  char *end=text+strlen(text)-1;
+  while(end>dot&&*end=='0')*end--='\0';
+  if(end==dot)*end='\0';
+ }
 }
