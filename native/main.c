@@ -46,13 +46,14 @@ static AthenaImage *generator_image,*upgrade_machine,*upgrade_text;
 static AthenaImage *weapons_atlas,*player_biggun,*machines_atlas,*bookshelf_bg,*menu_logo,*menu_bg,*player_skins,*campaign_atlas;
 static AthenaImage *ui_buttons,*ui_overlay_img,*ui_map_icons,*ui_crafting_text;
 static AthenaImage *ui_slider_bg,*ui_slider_knob,*ui_new_record,*ui_achievements,*ui_box_arrows,*ui_cutscene,*ui_light_halo;
+static AthenaImage *ui_level_bar,*ui_boosters;
 static AthenaRenderTarget *lightmap_rt;
 static AthenaImage *lightmap_img;
 static AthenaImage *ui_menu_bgs[4];
 static float ui_bg_scroll,ui_anim_time;
 static int ach_toast_id=-1;
 static float ach_toast_timer=0.f;
-static int bookshelf_moved_render;
+static int bookshelf_moved_render,bob_tile_hidden;
 static Color white;
 static float text_width(const char *s,float size){
     float k=size/36.f,w=0;
@@ -143,45 +144,73 @@ static void draw_cutscene_overlay(const ZCCutsceneState *cs,float px,float py){
     int mh=zc_map_height();
     /* Ambient hint bubble above player */
     if(!cs->active&&cs->hint_timer>0.f&&cs->hint_line1){
-        float sx=vp_x+(px-camera_x)*vp_sx-46.f,sy=(mh*32-(py+36.f)-camera_y)*vp_sy-58.f;
+        float bw=184.f,bh=74.f;
+        float sx=vp_x+(px+16.f-camera_x)*vp_sx,sy=vp_y+(mh*32-(py+36.f)-camera_y)*vp_sy-bh;
         if(sx<8.f)sx=8.f;
-        if(sx>vp_x+vp_w-168.f)sx=vp_x+vp_w-168.f;
+        if(sx>vp_x+vp_w-bw-8.f)sx=vp_x+vp_w-bw-8.f;
         if(sy<8.f)sy=8.f;
-        if(ui_cutscene)athena_image_draw(ui_cutscene,sx,sy,160.f,68.f,0,0,64,32,0,white);
-        text_center(sx+80.f,sy+12.f,cs->hint_line1,11.f,athena_color_new(20,20,20,128));
-        if(cs->hint_line2&&*cs->hint_line2)text_center(sx+80.f,sy+28.f,cs->hint_line2,11.f,athena_color_new(20,20,20,128));
+        if(ui_cutscene)athena_image_draw(ui_cutscene,sx,sy,bw,bh,0,0,64,32,0,white);
+        float f1=text_width(cs->hint_line1,11.f)>bw-24.f?9.5f:11.f;
+        text_center(sx+bw*.5f,sy+13.f,cs->hint_line1,f1,athena_color_new(20,20,20,128));
+        if(cs->hint_line2&&*cs->hint_line2){
+            float f2=text_width(cs->hint_line2,11.f)>bw-24.f?9.5f:11.f;
+            text_center(sx+bw*.5f,sy+30.f,cs->hint_line2,f2,athena_color_new(20,20,20,128));
+        }
     }
     if(!cs->active)return;
-    /* World-space speech bubble / exclamation / animated bubble */
+    /* World-space speech bubble / exclamation / animated bubble.
+     * In CutsceneObject.java, (beat->x, beat->y) is the bottom-left tail anchor of the 192x96 bubble. */
     const ZCCutsceneBeat *beat=zc_cutscene_current_beat(cs);
     if(beat&&ui_cutscene){
-        float sx=vp_x+(beat->x-camera_x)*vp_sx-72.f,sy=(mh*32-beat->y-camera_y)*vp_sy-74.f;
-        if(sx<16.f)sx=16.f;
-        if(sx>456.f)sx=456.f;
-        if(sy<68.f)sy=68.f;
-        if(sy>300.f)sy=300.f;
+        float bw=192.f,bh=84.f;
+        float sx=vp_x+(beat->x-camera_x)*vp_sx;
+        float sy=vp_y+(mh*32-beat->y-camera_y)*vp_sy-bh;
         if(beat->bubble_type==3){
-            athena_image_draw(ui_cutscene,sx+56.f,sy+20.f,36.f,36.f,128,0,160,32,0,white);
+            sx=vp_x+(beat->x-camera_x)*vp_sx;
+            sy=vp_y+(mh*32-beat->y-32.f-camera_y)*vp_sy;
+            if(sx<16.f)sx=16.f;
+            if(sx>588.f)sx=588.f;
+            if(sy<64.f)sy=64.f;
+            if(sy>340.f)sy=340.f;
+            athena_image_draw(ui_cutscene,sx,sy,36.f,36.f,128,0,160,32,0,white);
         }else if(beat->bubble_type==2){
             int f=((int)(cs->time/1.2f))&3;
-            athena_image_draw(ui_cutscene,sx+16.f,sy+8.f,128.f,64.f,(float)(f*64),32.f,(float)(f*64+64),64.f,0,white);
+            if(sx<16.f)sx=16.f;
+            if(sx>480.f)sx=480.f;
+            if(sy<64.f)sy=64.f;
+            if(sy>300.f)sy=300.f;
+            athena_image_draw(ui_cutscene,sx,sy+12.f,128.f,64.f,(float)(f*64),32.f,(float)(f*64+64),64.f,0,white);
         }else{
+            if(sx<12.f)sx=12.f;
+            if(sx>640.f-bw-12.f)sx=640.f-bw-12.f;
+            if(sy<78.f)sy=78.f;
+            if(sy>300.f)sy=300.f;
             float su=beat->bubble_type==1?64.f:0.f;
-            athena_image_draw(ui_cutscene,sx,sy,176.f,76.f,su,0,su+64.f,32.f,0,white);
+            athena_image_draw(ui_cutscene,sx,sy,bw,bh,su,0,su+64.f,32.f,0,white);
+            /* Speaker tag pill above bubble so attribution is unmistakable */
+            const char *spk=beat->speaker==ZC_CS_SPEAKER_BOB?"Bob":beat->speaker==ZC_CS_SPEAKER_ROBOT?"Zombie Ass Kicker 3000":"You";
+            Color sc=beat->speaker==ZC_CS_SPEAKER_BOB?athena_color_new(110,245,120,128):beat->speaker==ZC_CS_SPEAKER_ROBOT?athena_color_new(255,90,90,128):athena_color_new(140,210,255,128);
+            float sw=text_width(spk,10.f)+14.f;
+            draw_sprite(sx+6.f,sy-15.f,sw,15.f,athena_color_new(0,0,0,104));
+            text_color(sx+13.f,sy-13.f,spk,10.f,sc);
             Color tc=beat->bubble_type==1?athena_color_new(255,40,40,128):athena_color_new(20,20,20,128);
+            float max_tw=bw-26.f;
             if(beat->line2&&*beat->line2){
-                text_center(sx+88.f,sy+14.f,beat->line1,12.f,tc);
-                text_center(sx+88.f,sy+32.f,beat->line2,12.f,tc);
+                float f1=12.f;while(f1>8.5f&&text_width(beat->line1,f1)>max_tw)f1-=0.5f;
+                float f2=12.f;while(f2>8.5f&&text_width(beat->line2,f2)>max_tw)f2-=0.5f;
+                text_center(sx+bw*.5f,sy+14.f,beat->line1,f1,tc);
+                text_center(sx+bw*.5f,sy+33.f,beat->line2,f2,tc);
             }else{
-                text_center(sx+88.f,sy+22.f,beat->line1,14.f,tc);
+                float f1=14.f;while(f1>9.f&&text_width(beat->line1,f1)>max_tw)f1-=0.5f;
+                text_center(sx+bw*.5f,sy+24.f,beat->line1,f1,tc);
             }
         }
     }
     /* Cinematic top/bottom black bars matching Cutscenes.java */
-    float bh=58.f*cs->bar_progress;
-    draw_sprite(0,0,640,bh,athena_color_new(0,0,0,128));
-    draw_sprite(0,448.f-bh,640,bh,athena_color_new(0,0,0,128));
-    if(cs->bar_progress>0.7f)text_color(470,448.f-bh+20.f,"START / O: Skip",13,athena_color_new(200,200,200,128));
+    float bh_bar=58.f*cs->bar_progress;
+    draw_sprite(0,0,640,bh_bar,athena_color_new(0,0,0,128));
+    draw_sprite(0,448.f-bh_bar,640,bh_bar,athena_color_new(0,0,0,128));
+    if(cs->bar_progress>0.7f)text_color(470,448.f-bh_bar+20.f,"START / O: Skip",13,athena_color_new(200,200,200,128));
 }
 static AthenaImage *image(const char *path){
     AthenaImage *im=athena_image_create(path,false);
@@ -236,7 +265,10 @@ static void layers(int lo,int hi){
                 if(x<0||x>=mw)continue;
                 unsigned n=zc_map_tile_render(l,x,y);
                 if(mid==ZC_MAP_HOUSE){
-                    if(l==2)zc_house_changed_tile(opened_doors,x,mh-1-y,&n,NULL);
+                    if(l==2){
+                        zc_house_changed_tile(opened_doors,x,mh-1-y,&n,NULL);
+                        if(bob_tile_hidden&&x==75&&mh-1-y==41)n=zc_map_tile_render(2,0,mh-2);
+                    }
                     if(l==3&&bookshelf_moved_render&&(x==41||x==42)&&mh-1-y==45)n=0;
                 }
                 if(!n)continue;
@@ -333,6 +365,29 @@ static void draw_enemies(const ZCWorld *world,const ZCGame *game){
         float size=n->is_boss?96:(e->type==4?16:32);
         world_image(enemy_atlas,(index%8)*32,(index/8)*32,32,32,e->x,e->y,size,size,(e->type==4||n->is_boss)?0:-e->rotation*1.57079632679f);
         if(n->oil>0)world_image(entities,160,128,32,32,e->x,e->y,size,size,(e->type==4||n->is_boss)?0:-e->rotation*1.57079632679f);
+        if(n->name[0]){
+            int mh=zc_map_height();
+            float nx=vp_x+(e->x+16.f-camera_x)*vp_sx;
+            float ny=vp_y+(mh*32-(e->y+44.f)-camera_y)*vp_sy;
+            if(nx>=vp_x&&nx<=vp_x+vp_w&&ny>=vp_y&&ny<=vp_y+vp_h)
+                text_center(nx,ny,n->name,12.f,athena_color_new(40,255,40,120));
+        }
+    }
+}
+static void draw_cutscene_actors(const ZCCutsceneState *cs){
+    if(!cs||!cs->active)return;
+    if(cs->bob_transforming&&ui_level_bar){
+        int f=((int)(cs->time/0.1f))&1;
+        world_image(ui_level_bar,32+f*32,32,32,32,2400.f,1312.f,32.f,32.f,0);
+    }
+    if(cs->show_small_zombie){
+        world_image(enemy_atlas,0,0,32,32,cs->small_zombie_x,cs->small_zombie_y,16.f,16.f,0);
+    }
+    if(cs->show_big_boss_actor){
+        world_image(enemy_atlas,0,0,32,32,cs->big_boss_x,cs->big_boss_y,96.f,96.f,0);
+    }
+    if(cs->show_robot_actor&&campaign_atlas){
+        world_image(campaign_atlas,cs->robot_actor_on?0:32,0,32,32,cs->robot_actor_x,cs->robot_actor_y,32.f,32.f,0);
     }
 }
 static void draw_machines(const ZCWorld *w,const ZCGame *g){
@@ -764,7 +819,10 @@ static void draw_bullets_for(ZCGame *g,float dt,int freeze_smoke){
     }
 }
 static int run_game(int fixture){
-    graphics_service_init();athena_gamepad_core_init();AthenaScreenMode mode;athena_screen_get_mode(&mode);
+    graphics_service_init();
+    athena_gamepad_core_set_drivers((AthenaGamepadDrivers){.multitap=true,.usb=true,.bluetooth=false});
+    athena_gamepad_core_init();
+    AthenaScreenMode mode;athena_screen_get_mode(&mode);
     white=athena_color_new(128,128,128,128);
     zc_map_select(ZC_MAP_HOUSE);
     if(!(pages[0]=image(zc_map_atlas_path(ZC_MAP_HOUSE))))return 1;
@@ -834,6 +892,8 @@ static int run_game(int fixture){
     ui_new_record=image("assets/ui/new-record.png");ui_achievements=image("assets/ui/achievements.png");
     ui_box_arrows=image("assets/ui/box-arrows.png");ui_cutscene=image("assets/ui/cutscene-ui.png");
     ui_light_halo=image("assets/ui/light-halo.png");
+    ui_level_bar=image("assets/ui/level-bar.png");
+    ui_boosters=image("assets/ui/boosters.png");
     lightmap_rt=athena_render_target_create(256,256,GS_PSM_CT32);
     if(lightmap_rt){
         athena_render_target_set_filter(lightmap_rt,GS_FILTER_LINEAR);
@@ -879,9 +939,13 @@ static int run_game(int fixture){
     unsigned pistol_seen=0;
     ZCPlayerVisual player_visual,extra_visuals[3];zc_player_visual_reset(&player_visual,&game);
     ZCGame extra_players[3];
-    float extra_cam_x[3]={0},extra_cam_y[3]={0};
+    float extra_cam_x[3]={0},extra_cam_y[3]={0},extra_stairs_fade[3]={0};
     int extra_reload[3]={0},player_joined[4]={1,0,0,0},player_skins_sel[4]={0,0,0,0},active_pads[4]={0,1,2,3};
     int num_players=1,boss_scaled=0;
+    int go_display_rank=1,go_display_xp=0,go_xp_remaining=0,go_zc_pts=0,go_leveled_count=0;
+    float go_flash=0.f,go_levelup_banner=0.f;
+    int live_xp_base_rank=1,live_levelup_rank=1;
+    float live_levelup_timer=0.f;
     for(int pi=0;pi<3;pi++){zc_game_reset(&extra_players[pi]);zc_player_visual_reset(&extra_visuals[pi],&extra_players[pi]);}
     ZCCutsceneState cutscene;zc_cutscene_reset(&cutscene,ZC_MAP_HOUSE);
     int last_player_body=-2,char_tab=0,char_cursor=0,skin_cursor=0,ach_page=0,show_fps=0;
@@ -925,8 +989,16 @@ static int run_game(int fixture){
                         pages[0]=image(zc_map_atlas_path(ZC_MAP_HOUSE));
                         int rc=zc_load_session(&game,&world);
                         if(rc>=0){
+                            if(world.map_id!=ZC_MAP_HOUSE){
+                                zc_map_select(world.map_id);
+                                if(pages[0])athena_image_destroy(pages[0]);
+                                pages[0]=image(zc_map_atlas_path(world.map_id));
+                            }
                             zc_damage_numbers_clear(&numbers);zc_shot_effects_clear(&shot_effects);zc_player_visual_reset(&player_visual,&game);zc_game_over_reset(&game_over);
                             zc_cutscene_reset(&cutscene,world.map_id);
+                    bob_tile_hidden=0;
+                    live_xp_base_rank=profile.rank>0?(int)profile.rank:1;
+                    live_levelup_timer=0.f;
                             camera_x=game.x+16-300;camera_y=zc_map_height()*32-game.y-16-180;active_diff=world.difficulty;last_round=world.round;match_recorded=0;screen_mode=0;frames=0;
                         }else{menu_err=1;athena_sfx_play(craft_buzz,-1);}
                     }
@@ -1085,6 +1157,9 @@ static int run_game(int fixture){
                     }
                     boss_scaled=0;
                     zc_cutscene_reset(&cutscene,world.map_id);
+                    bob_tile_hidden=0;
+                    live_xp_base_rank=profile.rank>0?(int)profile.rank:1;
+                    live_levelup_timer=0.f;
                     float cx_off=num_players==1?300.f:(num_players==2?150.f:210.f);
                     float cy_off=num_players<=2?180.f:130.f;
                     camera_x=game.x+16-cx_off;camera_y=zc_map_height()*32-game.y-16-cy_off;
@@ -1496,8 +1571,43 @@ static int run_game(int fixture){
         if(fixture==14&&gore_stage==2&&athena_gamepad_core_just_pressed(0,PAD_CROSS))gore_stage=3;
         if(fixture==0&&!paused&&!craft_frame&&!upgrade_frame&&!mini_frame){
             zc_cutscene_check_triggers(&cutscene,world.map_id,game.x,game.y,game.floor);
+            if(!cutscene.active&&num_players>1){
+                for(int pi=0;pi<num_players-1&&pi<3&&!cutscene.active;pi++)
+                    if(extra_players[pi].hp>0)zc_cutscene_check_triggers(&cutscene,world.map_id,extra_players[pi].x,extra_players[pi].y,extra_players[pi].floor);
+            }
             int skip_cs=athena_gamepad_core_just_pressed(0,PAD_CIRCLE)||athena_gamepad_core_just_pressed(0,PAD_START);
-            zc_cutscene_step(&cutscene,dt,skip_cs);
+            uint32_t csev=zc_cutscene_step(&cutscene,dt,skip_cs);
+            if(cutscene.move_player){game.x=cutscene.player_x;game.y=cutscene.player_y;}
+            if(csev&ZC_CS_EV_CLEAR_ENEMIES)zc_world_clear_enemies(&world);
+            if(csev&ZC_CS_EV_LOCK_HOUSE_BOSS){game.objects.boss_door_locked=1;for(int pi=0;pi<num_players-1&&pi<3;pi++)extra_players[pi].objects.boss_door_locked=1;}
+            if(csev&ZC_CS_EV_SPAWN_HOUSE_BOSS){
+                game.floor=2;game.x=490.f;game.y=2684.f;game.objects.boss_door_locked=1;
+                for(int pi=0;pi<num_players-1&&pi<3;pi++){extra_players[pi].floor=2;extra_players[pi].x=490.f+(float)((pi+1)*16);extra_players[pi].y=2684.f;extra_players[pi].objects.boss_door_locked=1;}
+                if(!world.boss_spawned){
+                    const ZCMapDef *bdef=zc_campaign_map_def(ZC_MAP_HOUSE);
+                    int di=world.difficulty==ZC_EASY?0:world.difficulty==ZC_HARD?2:1;
+                    if(zc_world_add_boss(&world,bdef->boss_spawn_x,bdef->boss_spawn_y,bdef->boss_hp[di])){world.boss_spawned=1;world.boss_mode=1;}
+                }
+            }
+            if(csev&ZC_CS_EV_HIDE_BOB_TILE)bob_tile_hidden=1;
+            if(csev&ZC_CS_EV_SPAWN_BOB_ZOMBIE){
+                int bob_hp=world.wave.enemy_hp>1?world.wave.enemy_hp-1:4;
+                zc_world_add_named(&world,0,bob_hp,2400.f,1312.f,1,"Bob");
+                printf("ZC_BOB_SPAWNED x=2400 y=1312 hp=%d\n",bob_hp);fflush(stdout);
+            }
+            if(csev&(ZC_CS_EV_SPAWN_LAB_BOSS|ZC_CS_EV_SPAWN_CASINO_BOSS)){
+                for(int pi=0;pi<num_players-1&&pi<3;pi++){extra_players[pi].floor=game.floor;extra_players[pi].x=game.x+(float)((pi+1)*16);extra_players[pi].y=game.y;}
+                if(!world.boss_spawned){
+                    const ZCMapDef *bdef=zc_campaign_map_def(world.map_id);
+                    int di=world.difficulty==ZC_EASY?0:world.difficulty==ZC_HARD?2:1;
+                    zc_robot_spawn(&world.robot,bdef->boss_spawn_x,bdef->boss_spawn_y,bdef->boss_hp[di],bdef->boss_speed);
+                    world.boss_spawned=1;world.boss_mode=1;
+                }
+            }
+            if((csev&ZC_CS_EV_DOOR_CLOSE_SFX)&&door_sound)athena_sfx_play(door_sound,-1);
+            if((csev&ZC_CS_EV_ZOMBIE_MOAN_SFX)&&combat_audio.bite)athena_sfx_play(combat_audio.bite,-1);
+            if((csev&ZC_CS_EV_ROBOT_BOOT_SFX)&&combat_audio.robot_boot)athena_sfx_play(combat_audio.robot_boot,-1);
+            if(world.bob_killed&&zc_profile_unlock_achievement(&profile,37)){ach_toast_id=37;ach_toast_timer=3.5f;zc_profile_save(&profile);}
             if(game.bookshelf_moved&&zc_profile_unlock_achievement(&profile,17)){ach_toast_id=17;ach_toast_timer=3.5f;zc_profile_save(&profile);}
             if(world.campaign.flappy_score>=3&&zc_profile_unlock_achievement(&profile,19)){ach_toast_id=19;ach_toast_timer=3.5f;zc_profile_save(&profile);}
         }
@@ -1532,6 +1642,8 @@ static int run_game(int fixture){
             if(fixture==12&&in.action&&n==0&&!projectile_stage){game.bullets[5]=(ZCBullet){.x=1744,.y=1156,.dy=20,.active=1,.order=1};game.bullets[4]=(ZCBullet){.x=1744,.y=1156,.dy=-20,.active=1,.order=2};game.bullets[0]=(ZCBullet){.x=1744,.y=1156,.dy=-20,.active=1,.order=3};game.bullet_serial=3;projectile_stage=1;}
             if(fixture==13&&in.action&&n==0&&!smoke_stage){game.bullets[0]=(ZCBullet){.x=1072,.y=708,.dy=20,.active=1,.order=1};game.bullet_serial=1;smoke_stage=3;}
             if(fixture==14&&in.action&&n==0&&!gore_stage){game.bullets[0]=(ZCBullet){.x=1104,.y=624,.dx=20,.active=1,.order=1};game.bullet_serial=1;gore_stage=1;}
+            world.extra_players=(num_players>1)?extra_players:NULL;
+            world.extra_player_count=(num_players>1)?(num_players-1):0;
             zc_world_step(&world,&game,in);
             if(fixture==14&&gore_stage==1){printf("ZC_GORE peak count=%u\n",shot_effects.count);fflush(stdout);for(ZCShotEffect *effect=shot_effects.head;effect;effect=effect->next)effect->time=.14f;gore_stage=2;}
             if(fixture==13&&smoke_stage==3){int saved=zc_save_session(&game,&world),loaded=saved<0?saved:zc_load_session(&game,&world);int restored=saved==0&&loaded==0&&game.bullets[0].smoke&&!game.bullets[0].active&&game.bullets[0].smoke_time==0;printf("ZC_SMOKE restored=%d time=%.3f\n",restored,game.bullets[0].smoke_time);fflush(stdout);smoke_stage=1;game.bullets[0].smoke_time=.05f;}
@@ -1565,14 +1677,17 @@ static int run_game(int fixture){
                     extra_in[pi].reload=extra_reload[pi];extra_reload[pi]=0;
                     uint32_t old_sp=gp->weapons.shot_serial;
                     if(gp->hp>0){
-                        zc_game_step(gp,extra_in[pi]);
+                        if(zc_world_step_extra_player(&world,&game,gp,extra_in[pi]))extra_stairs_fade[pi]=.2f;
                         if(gp->weapons.shot_serial!=old_sp){int sid=gp->weapons.last_shot_sound;if(sid>=0&&sid<ZC_WSND_COUNT&&wep_sfx[sid])athena_sfx_play(wep_sfx[sid],-1);}
                         for(int bi=0;bi<ZC_BULLETS;bi++){
                             ZCBullet *b=&gp->bullets[bi];
                             if(!b->active)continue;
                             for(ZCWorldEnemy *en=world.enemies;en;en=en->next){
                                 if(en->enemy.state.dead||en->enemy.state.floor!=gp->floor)continue;
-                                if(b->x+4>en->enemy.state.x&&b->x-4<en->enemy.state.x+32&&b->y+4>en->enemy.state.y&&b->y-4<en->enemy.state.y+32){
+                                float ex=en->is_boss?en->enemy.state.x+16.f:en->enemy.state.x;
+                                float ey=en->is_boss?en->enemy.state.y+16.f:en->enemy.state.y;
+                                float es=en->is_boss?69.f:(en->enemy.state.type==4?16.f:32.f);
+                                if(b->x+4>ex&&b->x-4<ex+es&&b->y+4>ey&&b->y-4<ey+es){
                                     zc_world_hit(&world,gp,en,b->damage*dmg_mult);
                                     b->passed_count++;
                                     if(b->passed_count>=b->pass_through){b->active=0;b->smoke=1;b->smoke_time=0;}
@@ -1661,6 +1776,7 @@ static int run_game(int fixture){
             for(int pi=0;pi<num_players-1&&pi<3;pi++)
                 draw_player_entity(&extra_players[pi],&extra_visuals[pi],extra_body[pi],extra_hand[pi],extra_shoot[pi],player_skins_sel[pi+1]);
             draw_enemies(&world,&game);
+            draw_cutscene_actors(&cutscene);
             draw_robot_boss(&world);
             draw_bullets_for(&game,pass==0?dt:0.f,fixture==13&&smoke_stage==1);
             for(int pi=0;pi<num_players-1&&pi<3;pi++)draw_bullets_for(&extra_players[pi],pass==0?dt:0.f,0);
@@ -1675,6 +1791,10 @@ static int run_game(int fixture){
             draw_enemy_warnings(&world,pass==0?&game:&extra_players[pass-1]);
             draw_reload_hud(&game);
             for(int pi=0;pi<num_players-1&&pi<3;pi++)draw_reload_hud(&extra_players[pi]);
+            if(pass>0&&extra_stairs_fade[pass-1]>0){
+                extra_stairs_fade[pass-1]-=dt;
+                if(extra_stairs_fade[pass-1]>0)draw_sprite(vp_x,vp_y,vp_w,vp_h,athena_color_new(0,0,0,(int)(extra_stairs_fade[pass-1]*640)));
+            }
         }
         camera_x=saved_cam_x;camera_y=saved_cam_y;
         athena_view_set_clip(0,0,640,448);
@@ -1753,9 +1873,29 @@ static int run_game(int fixture){
                     px_hud+=28;
                 }
             }
+            /* Key / Keycard / Fuse HUD icons matching HUD.java lines 127-136 */
+            if(ui_level_bar){
+                int has_key=(world.map_id==ZC_MAP_HOUSE)?(game.objects.keys!=0):(world.campaign.keys_held!=0);
+                if(has_key){
+                    if(world.map_id==ZC_MAP_HOUSE)athena_image_draw(ui_level_bar,12,38,24,24,96,32,128,64,0,white);
+                    else athena_image_draw(ui_level_bar,12,42,22,18,128,32,146,48,0,white);
+                }
+            }
+            if(world.map_id==ZC_MAP_LAB&&world.campaign.fuses_held>0&&campaign_atlas){
+                for(int fi=0;fi<world.campaign.fuses_held&&fi<3;fi++)
+                    athena_image_draw(campaign_atlas,42.f+fi*18.f,38,22,22,224,0,256,32,0,white);
+            }
+            /* Booster HUD icons matching HUD.java lines 431-439 */
             if(game.boosters){
-                char bb[24];snprintf(bb,sizeof bb,"%s%s%s",(game.boosters&1)?"[P]":"",(game.boosters&2)?"[T]":"",(game.boosters&4)?"[A]":"");
-                text(12,110,bb,12);
+                if(ui_boosters){
+                    int by=110;
+                    if(game.boosters&1){athena_image_draw(ui_boosters,8,by,34,34,0,0,64,64,0,white);by+=36;}
+                    if(game.boosters&2){athena_image_draw(ui_boosters,8,by,34,34,64,0,128,64,0,white);by+=36;}
+                    if(game.boosters&4){athena_image_draw(ui_boosters,8,by,34,34,128,0,192,64,0,white);}
+                }else{
+                    char bb[24];snprintf(bb,sizeof bb,"%s%s%s",(game.boosters&1)?"[P]":"",(game.boosters&2)?"[T]":"",(game.boosters&4)?"[A]":"");
+                    text(12,110,bb,12);
+                }
             }
         }
         const ZCWeaponSlot *cur_slot=&game.weapons.slots[game.weapons.active];
@@ -1790,6 +1930,35 @@ static int run_game(int fixture){
             wave_banner_timer-=dt;
             snprintf(line,sizeof line,"WAVE %d",world.round);text_center(320,96,line,28,athena_color_new(255,235,120,128));
         }
+        /* Live in-game Player Level-Up HUD notification */
+        if(fixture==0&&!game_over.active){
+            int est_xp=(int)profile.xp+world.round*100+world.kills*10+(world.boss_defeated?1000:0);
+            int est_rank=1+est_xp/1000;
+            if((world.kills>0||world.round>1||world.boss_defeated)&&est_rank>live_xp_base_rank){
+                live_xp_base_rank=est_rank;
+                live_levelup_rank=est_rank;
+                live_levelup_timer=3.8f;
+                if(pickup_sound)athena_sfx_play(pickup_sound,-1);
+            }
+            if(live_levelup_timer>0.f){
+                live_levelup_timer-=dt;
+                float slide=live_levelup_timer>3.3f?(3.8f-live_levelup_timer)*2.f:(live_levelup_timer<0.5f?live_levelup_timer*2.f:1.f);
+                if(slide<0.f)slide=0.f;
+                if(slide>1.f)slide=1.f;
+                float ly=448.f-slide*72.f;
+                int xp_in_lvl=est_xp%1000;
+                float frac=(float)xp_in_lvl/1000.f;
+                if(ui_level_bar){
+                    athena_image_draw(ui_level_bar,186.f,ly+26.f,268.f*frac,24.f,0,32,32,64,0,white);
+                    athena_image_draw(ui_level_bar,164.f,ly+26.f,312.f,24.f,0,0,256,32,0,white);
+                }else{
+                    draw_sprite(170.f,ly+28.f,300.f,18.f,athena_color_new(30,30,30,110));
+                    draw_sprite(172.f,ly+30.f,296.f*frac,14.f,athena_color_new(255,220,40,128));
+                }
+                char lub[64];snprintf(lub,sizeof lub,"LEVEL UP!  Level %d  (+1 Skill Point)",live_levelup_rank);
+                text_center(320.f,ly+4.f,lub,16.f,athena_color_new(255,235,80,128));
+            }
+        }
         int all_dead=(game.hp<=0);
         for(int pi=0;pi<num_players-1&&pi<3;pi++)if(extra_players[pi].hp>0)all_dead=0;
         if(zc_game_over_step(&game_over,all_dead,dt)){
@@ -1799,6 +1968,16 @@ static int run_game(int fixture){
                 int wup=game.weapons.slots[0].upgraded||(game.weapons.count>1&&game.weapons.slots[1].upgraded);
                 int total_pts=game.points;
                 for(int pi=0;pi<num_players-1&&pi<3;pi++)total_pts+=extra_players[pi].points;
+                int old_xp=(int)profile.xp;
+                int old_rank=profile.rank>0?(int)profile.rank:1;
+                int earned_xp=world.round*100+world.kills*10+(world.boss_defeated?1000:0);
+                go_display_rank=old_rank;
+                go_display_xp=old_xp%1000;
+                go_xp_remaining=earned_xp;
+                go_zc_pts=total_pts;
+                go_leveled_count=0;
+                go_flash=0.f;
+                go_levelup_banner=0.f;
                 zc_profile_record_match(&profile,world.map_id,(int)active_diff,world.round,world.kills,total_pts,world.boss_defeated,world.crafting.discovered,wup,(game.boosters&7)==7);
                 zc_profile_save(&profile);match_recorded=1;
             }
@@ -1811,18 +1990,50 @@ static int run_game(int fixture){
             char rb[80];
             int total_pts=game.points;
             for(int pi=0;pi<num_players-1&&pi<3;pi++)total_pts+=extra_players[pi].points;
-            if(new_record&&ui_new_record)athena_image_draw(ui_new_record,150,118,340,44,0,0,512,64,0,white);
-            else if(new_record)text_center(320,124,"NEW RECORD!",24,athena_color_new(255,235,60,128));
-            ui_card(150,174,340,172,0);
-            snprintf(rb,sizeof rb,"Wave Reached: %d",world.round);text_center(320,192,rb,19,white);
-            snprintf(rb,sizeof rb,"Zombies Killed: %d",world.kills);text_center(320,224,rb,19,white);
-            snprintf(rb,sizeof rb,"Points: %d",total_pts);text_center(320,256,rb,19,athena_color_new(255,235,120,128));
-            if(fixture==0){snprintf(rb,sizeof rb,"Rank %d    XP %d",(int)profile.rank,(int)profile.xp);text_center(320,294,rb,17,athena_color_new(170,220,255,128));}
+            /* Animate XP bar filling & Level-Up flash matching GameScreen.renderXPBarGameOverStuff */
+            if(fixture==0&&go_xp_remaining>0){
+                int step_xp=go_xp_remaining>=1000?25:(go_xp_remaining>=200?10:4);
+                if(step_xp>go_xp_remaining)step_xp=go_xp_remaining;
+                go_xp_remaining-=step_xp;
+                go_display_xp+=step_xp;
+                if(go_display_xp>=1000){
+                    go_display_xp-=1000;
+                    go_display_rank++;
+                    go_leveled_count++;
+                    go_flash=1.0f;
+                    go_levelup_banner=3.5f;
+                    if(pickup_sound)athena_sfx_play(pickup_sound,-1);
+                }
+            }
+            if(go_flash>0.f){go_flash-=dt*2.5f;if(go_flash<0.f)go_flash=0.f;}
+            if(go_levelup_banner>0.f){go_levelup_banner-=dt;if(go_levelup_banner<0.f)go_levelup_banner=0.f;}
+            if(new_record&&ui_new_record)athena_image_draw(ui_new_record,150,104,340,40,0,0,512,64,0,white);
+            else if(new_record)text_center(320,110,"NEW RECORD!",24,athena_color_new(255,235,60,128));
+            ui_card(120,150,400,208,0);
+            snprintf(rb,sizeof rb,"Wave Reached: %d   |   Kills: %d",world.round,world.kills);text_center(320,164,rb,15,white);
+            snprintf(rb,sizeof rb,"ZC Points Earned: +%d",fixture==0?go_zc_pts:total_pts);text_center(320,188,rb,16,athena_color_new(110,245,120,128));
             if(fixture==0){
-                ui_button(136,370,174,38,"X: Try Again",16,1);
-                ui_button(330,370,174,38,"O: Main Menu",16,0);
+                snprintf(rb,sizeof rb,"Level: %d",go_display_rank);text_center(320,218,rb,21,athena_color_new(255,235,60,128));
+                float xp_frac=(float)go_display_xp/1000.f;if(xp_frac>1.f)xp_frac=1.f;
+                if(ui_level_bar){
+                    athena_image_draw(ui_level_bar,164,250,312.f*xp_frac,28.f,0,32,32,64,0,white);
+                    athena_image_draw(ui_level_bar,140,250,360.f,28.f,0,0,256,32,0,white);
+                }else{
+                    draw_sprite(150,254,340,20,athena_color_new(30,30,35,120));
+                    draw_sprite(152,256,336.f*xp_frac,16,athena_color_new(255,220,40,128));
+                }
+                snprintf(rb,sizeof rb,"XP Earned: %d   (%d / 1000)",go_xp_remaining,go_display_xp);text_center(320,286,rb,14,athena_color_new(220,235,255,128));
+                if(go_leveled_count>0){
+                    snprintf(rb,sizeof rb,"LEVEL UP!  +%d Skill Point%s!",go_leveled_count,go_leveled_count>1?"s":"");
+                    text_center(320,314,rb,16,athena_color_new(255,235,80,128));
+                }
+            }
+            if(go_flash>0.f)draw_sprite(0,0,640,448,athena_color_new(255,255,255,(int)(go_flash*96.f)));
+            if(fixture==0){
+                ui_button(136,374,174,38,"X: Try Again",16,1);
+                ui_button(330,374,174,38,"O: Main Menu",16,0);
             }else{
-                ui_button(220,370,200,38,"X: Try Again",16,1);
+                ui_button(220,374,200,38,"X: Try Again",16,1);
             }
         }
 
@@ -1831,16 +2042,18 @@ static int run_game(int fixture){
                 float frac=world.robot.max_hp>0?world.robot.hp/world.robot.max_hp:0;
                 if(frac<0)frac=0;
                 if(frac>1)frac=1;
-                draw_sprite(170,64,300,14,athena_color_new(40,0,0,120));
-                draw_sprite(172,66,296*frac,10,athena_color_new(220,20,20,128));
-                text(220,48,"ZOMBIE ASSKICKER 3000",13);
+                draw_sprite(182,66,276*frac,18,athena_color_new(220,20,20,128));
+                if(ui_level_bar)athena_image_draw(ui_level_bar,162,64,316,22,0,0,256,32,0,white);
+                else draw_sprite(180,64,280,22,athena_color_new(40,0,0,80));
+                text_center(320,44,"Zombie Ass Kicker 3000",14,athena_color_new(255,60,60,128));
             }else for(ZCWorldEnemy *bn=world.enemies;bn;bn=bn->next)if(bn->is_boss&&!bn->enemy.state.dead){
                 float frac=bn->enemy.state.max_hp>0?bn->enemy.state.hp/bn->enemy.state.max_hp:0;
                 if(frac<0)frac=0;
                 if(frac>1)frac=1;
-                draw_sprite(170,64,300,14,athena_color_new(40,0,0,120));
-                draw_sprite(172,66,296*frac,10,athena_color_new(220,20,20,128));
-                text(255,48,"BIG ZOMBIE CUBE",13);
+                draw_sprite(182,66,276*frac,18,athena_color_new(220,20,20,128));
+                if(ui_level_bar)athena_image_draw(ui_level_bar,162,64,316,22,0,0,256,32,0,white);
+                else draw_sprite(180,64,280,22,athena_color_new(40,0,0,80));
+                text_center(320,44,"Big Zombie Cube",14,athena_color_new(255,60,60,128));
                 break;
             }
         }
@@ -1882,12 +2095,23 @@ static int run_game(int fixture){
         if(paused){
             int pitems=fixture==0?5:4;
             ui_draw_overlay();
-            text_center(320,36,"Paused",28,athena_color_new(255,235,120,128));
+            text_center(320,26,"Paused",28,athena_color_new(255,235,120,128));
             const char *items[]={"Resume","Save checkpoint","Load checkpoint","Restart","Main Menu"};
             for(int i=0;i<pitems;i++){
-                ui_button(180,100+i*54,280,44,items[i],19,cursor==i);
+                ui_button(180,74+i*50,280,42,items[i],18,cursor==i);
             }
-            text_center(320,396,"X: Confirm     O: Resume",15,athena_color_new(210,210,210,128));
+            if(fixture==0){
+                int est_xp=(int)profile.xp+world.round*100+world.kills*10+(world.boss_defeated?1000:0);
+                int est_rank=1+est_xp/1000;
+                float pfrac=(float)(est_xp%1000)/1000.f;
+                char plv[48];snprintf(plv,sizeof plv,"Level %d   (%d / 1000 XP)",est_rank,est_xp%1000);
+                text_center(320,342,plv,13,athena_color_new(255,235,80,128));
+                if(ui_level_bar){
+                    athena_image_draw(ui_level_bar,192,362,256.f*pfrac,22.f,0,32,32,64,0,white);
+                    athena_image_draw(ui_level_bar,172,362,296.f,22.f,0,0,256,32,0,white);
+                }
+            }
+            text_center(320,404,"X: Confirm     O: Resume",15,athena_color_new(210,210,210,128));
         }
         if(!paused&&!craft_menu&&!upgrade_menu&&!mini_frame&&game.hp>0){
             const char *prompt=NULL;char pbuf[64];

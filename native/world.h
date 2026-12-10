@@ -5,7 +5,7 @@
 #include "crafting.h"
 #include "campaign_maps.h"
 #include "robot_boss.h"
-typedef struct ZCWorldEnemy {ZCEnemy enemy;float death_time,nail_until,oil;uint32_t id;int is_boss;struct ZCWorldEnemy *next;} ZCWorldEnemy;
+typedef struct ZCWorldEnemy {ZCEnemy enemy;float death_time,nail_until,oil;uint32_t id;int is_boss;char name[16];struct ZCWorldEnemy *next;} ZCWorldEnemy;
 typedef struct ZCSlime {float x,y,time,size;int grown;struct ZCSlime *next;} ZCSlime;
 typedef struct ZCDrop {float x,y,born,animation,blink;int id;struct ZCDrop *next;} ZCDrop;
 typedef struct ZCBarrel {float x,y,animation,created_time;int exploding,created;struct ZCBarrel *next;} ZCBarrel;
@@ -34,7 +34,8 @@ typedef struct {
     ZCPathfinder *finder;ZCWorldEnemy *enemies;ZCSlime *slimes;ZCDrop *drops;
     ZCDifficulty difficulty;ZCWaveRules wave;
     int round,left,failed;float spawn_timer;uint32_t rng,pickups,pickup_serial[8],enemy_serial;int last_pickup;
-    int boss_spawned,boss_mode,boss_defeated,map_completed,bookshelf_pending,kills;
+    int boss_spawned,boss_mode,boss_defeated,map_completed,bookshelf_pending,kills,bob_killed;
+    ZCGame *extra_players;int extra_player_count; /* Transient multiplayer targets, never serialized. */
 } ZCWorld;
 int zc_world_init(ZCWorld *world,ZCDifficulty difficulty,uint32_t seed);
 void zc_world_destroy(ZCWorld *world);
@@ -63,7 +64,10 @@ void zc_world_render_barrels(ZCWorld *world,float delta,ZCBarrelDraw draw,void *
 void zc_world_explode_barrel(ZCWorld *world,ZCGame *game,ZCBarrel *barrel);
 int zc_world_add_drop(ZCWorld *world,int id,float x,float y,float time);
 int zc_world_add(ZCWorld *world,int type,int hp,float x,float y);
+int zc_world_add_named(ZCWorld *world,int type,int hp,float x,float y,int floor,const char *name);
 int zc_world_add_boss(ZCWorld *world,float x,float y,int hp);
+void zc_world_clear_enemies(ZCWorld *world);
 void zc_world_step(ZCWorld *world,ZCGame *game,ZCInput input);
+int zc_world_step_extra_player(ZCWorld *world,ZCGame *p1,ZCGame *gp,ZCInput input);
 void zc_world_hit(ZCWorld *world,ZCGame *game,ZCWorldEnemy *enemy,float damage);
 #endif

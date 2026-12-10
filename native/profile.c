@@ -3,6 +3,7 @@
 #include <string.h>
 #ifndef ZC_HOST_PROFILE_ONLY
 #include <athena/memcard.h>
+#include "save.h"
 #endif
 
 #define PROFILE_MAGIC 0x5a435052u
@@ -228,7 +229,7 @@ void zc_profile_record_match(ZCProfile *p, int map_id, int difficulty, int wave,
 #ifndef ZC_HOST_PROFILE_ONLY
 int zc_profile_save(const ZCProfile *p) {
     if (!p) return -1;
-    int rc = athena_memcard_prepare();
+    int rc = zc_save_prepare_dir();
     if (rc < 0) return rc;
     ZCProfile copy = *p;
     copy.magic = PROFILE_MAGIC;
@@ -258,6 +259,8 @@ int zc_profile_load(ZCProfile *p) {
     if (tmp.music_volume < 0 || tmp.music_volume > 100) tmp.music_volume = 45;
     tmp.unlocked_skins |= 1u;
     *p = tmp;
+    /* Auto-repair missing PS2 Browser icon.sys/icons on legacy saves */
+    zc_save_prepare_dir();
     return 0;
 }
 #endif

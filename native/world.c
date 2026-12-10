@@ -53,6 +53,17 @@ int zc_world_add(ZCWorld *w,int type,int hp,float x,float y){
     n->enemy.state.rotation=(int)random_value(w,4);
     ZCWorldEnemy **tail=&w->enemies;while(*tail)tail=&(*tail)->next;*tail=n;return 1;
 }
+int zc_world_add_named(ZCWorld *w,int type,int hp,float x,float y,int floor,const char *name){
+    if(!zc_world_add(w,type,hp,x,y))return 0;
+    ZCWorldEnemy *last=w->enemies;while(last->next)last=last->next;
+    last->enemy.state.floor=floor;
+    if(name){strncpy(last->name,name,sizeof(last->name)-1);last->name[sizeof(last->name)-1]='\0';}
+    return 1;
+}
+void zc_world_clear_enemies(ZCWorld *w){
+    if(!w)return;
+    while(w->enemies){ZCWorldEnemy *n=w->enemies->next;zc_enemy_destroy(&w->enemies->enemy);free(w->enemies);w->enemies=n;}
+}
 int zc_world_add_boss(ZCWorld *w,float x,float y,int hp){
     if(!zc_world_add(w,0,hp,x,y))return 0;
     ZCWorldEnemy *last=w->enemies;while(last->next)last=last->next;
@@ -80,6 +91,7 @@ void zc_world_hit(ZCWorld *w,ZCGame *g,ZCWorldEnemy *n,float damage){
     ZCEnemyState *e=&n->enemy.state;
     if(hit.slime){ZCSlime *s=calloc(1,sizeof *s);if(!s)w->failed=1;else{s->x=e->x;s->y=e->y;s->time=g->time;s->next=w->slimes;w->slimes=s;}}
     if(e->dead&&hit.points){n->death_time=g->time;w->kills++;}
+    if(e->dead&&n->name[0]&&strcmp(n->name,"Bob")==0)w->bob_killed=1;
     if(e->dead&&n->is_boss&&w->boss_mode){
         w->boss_mode=0;w->boss_defeated=1;w->map_completed=1;
         g->objects.boss_door_locked=0;
@@ -278,12 +290,20 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
     }
     /* Boss Room trigger (House=BigZombieCube, Lab & Casino=ZombieAssKicker3000) */
     if(g->hp>0&&def->boss_kind&&!w->boss_spawned&&
-       g->x<def->boss_trig_x+def->boss_trig_w&&g->x+32>def->boss_trig_x&&
+       g->x>=def->boss_trig_x&&g->x<def->boss_trig_x+def->boss_trig_w&&
        g->y<def->boss_trig_y+def->boss_trig_h&&g->y+32>def->boss_trig_y){
         int di=w->difficulty==ZC_EASY?0:w->difficulty==ZC_HARD?2:1;
         int bhp=def->boss_hp[di];
         if(def->boss_kind==1&&g->floor==2){
-            if(zc_world_add_boss(w,def->boss_spawn_x,def->boss_spawn_y,bhp)){w->boss_spawned=1;w->boss_mode=1;g->objects.boss_door_locked=1;}
+            if(zc_world_add_boss(w,def->boss_spawn_x,def->boss_spawn_y,bhp)){
+                w->boss_spawned=1;w->boss_mode=1;g->objects.boss_door_locked=1;
+                /* Move player(s) inside the House boss arena matching CutsceneObject.java */
+                if(g->y>2700.f){g->x=490.f;g->y=2684.f;}
+                for(int pi=0;pi<w->extra_player_count&&w->extra_players;pi++){
+                    w->extra_players[pi].floor=2;w->extra_players[pi].x=490.f+(float)((pi+1)*16);w->extra_players[pi].y=2684.f;
+                    w->extra_players[pi].objects.boss_door_locked=1;
+                }
+            }
         }else if(def->boss_kind==2){
             zc_robot_spawn(&w->robot,def->boss_spawn_x,def->boss_spawn_y,bhp,def->boss_speed);
             w->boss_spawned=1;w->boss_mode=1;
@@ -312,10 +332,33 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
     int count=0;
     for(ZCWorldEnemy *n=w->enemies;n;n=n->next){
         count++;
+        /* Choose nearest living player (preferring same floor) in multiplayer */
+        ZCGame *tgt=g;
+        if(w->extra_players&&w->extra_player_count>0){
+            ZCEnemyState *es=&n->enemy.state;
+            int best_same=(tgt->hp>0&&tgt->floor==es->floor);
+            float best_d2=(tgt->hp>0)?((tgt->x-es->x)*(tgt->x-es->x)+(tgt->y-es->y)*(tgt->y-es->y)):1e30f;
+            for(int pi=0;pi<w->extra_player_count;pi++){
+                ZCGame *ep=&w->extra_players[pi];
+                if(ep->hp<=0)continue;
+                int same=(ep->floor==es->floor);
+                float d2=(ep->x-es->x)*(ep->x-es->x)+(ep->y-es->y)*(ep->y-es->y);
+                if((same&&!best_same)||(same==best_same&&d2<best_d2)){tgt=ep;best_same=same;best_d2=d2;}
+            }
+        }
         if(!n->enemy.state.dead&&n->is_boss){
             ZCEnemyState *e=&n->enemy.state;
-            if(!zc_power_active(&g->power,7)&&g->floor==e->floor){
-                float dx=g->x-(e->x+32),dy=g->y-(e->y+32),len=sqrtf(dx*dx+dy*dy);
+            if(w->map_id==ZC_MAP_HOUSE&&w->boss_mode){
+                g->objects.boss_door_locked=1;
+                if(g->hp>0&&g->floor==2&&g->y>=2700.f){g->x=490.f;g->y=2684.f;}
+                for(int pi=0;pi<w->extra_player_count&&w->extra_players;pi++){
+                    ZCGame *ep=&w->extra_players[pi];
+                    ep->objects.boss_door_locked=1;
+                    if(ep->hp>0&&ep->floor==2&&ep->y>=2700.f){ep->x=490.f+(float)((pi+1)*16);ep->y=2684.f;}
+                }
+            }
+            if(!zc_power_active(&tgt->power,7)&&tgt->floor==e->floor){
+                float dx=tgt->x-(e->x+32),dy=tgt->y-(e->y+32),len=sqrtf(dx*dx+dy*dy);
                 if(len>1.f){
                     float spd=e->speed*(1.f-n->oil);if(spd<0.3f)spd=0.3f;
                     float nx=e->x+(dx/len)*spd,ny=e->y+(dy/len)*spd;
@@ -324,7 +367,11 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
                 }
             }
             if(e->x+16<g->x+32&&e->x+85>g->x&&e->y+16<g->y+32&&e->y+85>g->y&&player_damage(w,g,0)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BITE,1.f);
-        }else if(!n->enemy.state.dead&&zc_enemy_step_floor_goal(&n->enemy,w->finder,g->time,g->x,g->y,g->floor,!zc_power_active(&g->power,7),w->mines?w->mines->state.x:g->x,w->mines?w->mines->state.y:g->y,w->mines?w->mines->state.floor:g->floor,w->mines!=NULL,zc_nav_passable,blocked,g)&&player_damage(w,g,0)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BITE,1.f);
+            for(int pi=0;pi<w->extra_player_count&&w->extra_players;pi++){
+                ZCGame *ep=&w->extra_players[pi];
+                if(ep->hp>0&&ep->floor==e->floor&&e->x+16<ep->x+32&&e->x+85>ep->x&&e->y+16<ep->y+32&&e->y+85>ep->y&&zc_game_damage(ep,1)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BITE,1.f);
+            }
+        }else if(!n->enemy.state.dead&&zc_enemy_step_floor_goal(&n->enemy,w->finder,g->time,tgt->x,tgt->y,tgt->floor,!zc_power_active(&tgt->power,7),w->mines?w->mines->state.x:tgt->x,w->mines?w->mines->state.y:tgt->y,w->mines?w->mines->state.floor:tgt->floor,w->mines!=NULL,zc_nav_passable,blocked,g)&&tgt==g&&player_damage(w,g,0)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BITE,1.f);
         if(!n->enemy.state.dead){
             ZCEnemyState *e=&n->enemy.state;float size=e->type==4?16:32;
             for(int kind=0;kind<2;kind++)for(ZCFloorTrap *t=w->floor_traps[kind];t;t=t->next){
@@ -610,4 +657,119 @@ int zc_world_buy_weapon_upgrade(ZCWorld *w,ZCGame *g,int slot){
  g->objects.boss_door_locked=1;
  if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);
  return 1;
+}
+
+int zc_world_step_extra_player(ZCWorld *w,ZCGame *p1,ZCGame *gp,ZCInput input){
+ if(!w||!p1||!gp)return 0;
+ int transitioned=0;
+ const ZCMapDef *def=zc_campaign_map_def(w->map_id);
+ gp->objects=p1->objects;
+ gp->bookshelf_moved=p1->bookshelf_moved;
+ if(gp->hp>0){
+  /* 1. Stairs (House & Campaign maps) */
+  if(w->map_id==ZC_MAP_HOUSE){
+   int transition=zc_house_stairs(&gp->x,&gp->y,&gp->floor,&gp->stairs_timer,gp->time,32,0,gp->floor);
+   if(transition){
+    gp->hit_timer=gp->time;
+    if(transition<0){p1->objects.boss_door_locked=1;gp->objects.boss_door_locked=1;}
+    for(ZCWorldEnemy *n=w->enemies;n;n=n->next)n->enemy.state.route_floor=0;
+    transitioned=1;
+   }
+  }else if(gp->time-gp->stairs_timer>1.5f){
+   for(int i=0;i<def->stair_count;i++){
+    const ZCMapStair *st=&def->stairs[i];
+    if(overlaps(st->x,st->y,32,gp->x,gp->y,32)){
+     gp->x=st->dx;gp->y=st->dy;gp->floor=st->to_floor;
+     gp->stairs_timer=gp->time;gp->hit_timer=gp->time;
+     for(ZCWorldEnemy *n=w->enemies;n;n=n->next)n->enemy.state.route_floor=0;
+     transitioned=1;
+     break;
+    }
+   }
+  }
+  /* 2. Lab Teleporters */
+  if(w->map_id==ZC_MAP_LAB){
+   static const float tps[4][3]={{416,384,1},{2176,1664,-1},{800,1952,2},{2224,464,0}};
+   for(int i=0;i<4;i++){
+    if((w->campaign.teleporter_active&(1<<i))&&overlaps(tps[i][0]+16,tps[i][1]+14,32,gp->x,gp->y,32)){
+     int dst=(!w->upgrades.power&&i==0)?1:(int)random_value(w,4);
+     if(dst==i)dst=(i+1)%4;
+     gp->x=tps[dst][0]+16;gp->y=tps[dst][1]+16;gp->floor=(int)tps[dst][2];
+     w->campaign.teleporter_active=0;w->campaign.teleporter_cooldown=8.f;
+     if(w->sound)w->sound(w->sound_context,ZC_SOUND_TELEPORT,1.f);
+     transitioned=1;
+     break;
+    }
+   }
+  }
+  /* 3. Keys & Fuses pickup (shared with P1/campaign state) */
+  if(w->map_id==ZC_MAP_HOUSE){
+   zc_house_pick_keys(&p1->objects,gp->x,gp->y);
+   gp->objects=p1->objects;
+  }else{
+   for(int i=0;i<def->key_count;i++){
+    uint32_t bit=1u<<i;
+    if(!(w->campaign.picked_keys&bit)&&overlaps(def->keys[i].x,def->keys[i].y,32,gp->x,gp->y,32)){
+     w->campaign.picked_keys|=bit;w->campaign.keys_held|=bit;
+    }
+   }
+   if(w->map_id==ZC_MAP_LAB){
+    static const float fuses[3][2]={{480,512},{864,1952},{2256,1504}};
+    for(int i=0;i<3;i++){
+     uint32_t bit=1u<<i;
+     if(!(w->campaign.picked_fuses&bit)&&overlaps(fuses[i][0],fuses[i][1],32,gp->x,gp->y,32)){
+      w->campaign.picked_fuses|=bit;w->campaign.fuses_held++;
+     }
+    }
+   }
+  }
+  /* 4. Doors & Weapon Crates interaction on X */
+  if(input.action){
+   if(w->map_id==ZC_MAP_HOUSE){
+    uint32_t old_doors=p1->objects.open_doors;
+    for(int id=1;id<=9;id++){
+     const ZCHouseDoor *hd=&zc_house_doors[id-1];
+     if(!hd->key&&!hd->lock)zc_house_door_action(&p1->objects,id,gp->x,gp->y,&gp->points);
+    }
+    gp->objects=p1->objects;
+    if(p1->objects.open_doors!=old_doors&&w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
+   }else{
+    for(int i=0;i<def->door_count;i++){
+     if(w->campaign.open_doors&(1u<<i))continue;
+     const ZCMapDoor *d=&def->doors[i];
+     if(!overlaps(d->x-20,d->y-20,80,gp->x,gp->y,32))continue;
+     if(d->key_bit&&(w->campaign.keys_held&(uint32_t)d->key_bit)){
+      w->campaign.keys_held&=~(uint32_t)d->key_bit;
+      w->campaign.open_doors|=1u<<i;
+      int tx=(int)d->x/32,ty=(int)d->y/32;
+      zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
+      if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
+     }else if(!d->key_bit&&gp->points>=d->cost){
+      gp->points-=d->cost;w->campaign.open_doors|=1u<<i;
+      int tx=(int)d->x/32,ty=(int)d->y/32;
+      zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
+      if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
+     }
+    }
+   }
+   int mag_level=(gp->boosters&4)?5:0;
+   for(int i=0;i<w->crate_count&&i<ZC_MAX_CRATES;i++){
+    ZCWeaponCrate *c=&w->crates[i];
+    if(zc_weapon_crate_in_range(c,gp->x,gp->y)){
+     int res=zc_weapon_crate_buy(c,&gp->weapons,&gp->points,gp->time,random_value(w,ZC_WEP_COUNT),mag_level);
+     if(res>0){gp->reloading=0;gp->reload_timer=0;zc_game_sync_weapon(gp);if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
+     else if(res<0&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
+    }
+   }
+  }
+  /* 5. Power-up drops pickup for extra players */
+  ZCDrop **drop=&w->drops;
+  while(*drop){ZCDrop *d=*drop;
+   if(overlaps(d->x,d->y,32,gp->x,gp->y,32)){zc_game_collect_power(gp,d->id);w->pickups++;w->pickup_serial[d->id]++;w->last_pickup=d->id;*drop=d->next;free(d);continue;}
+   drop=&d->next;
+  }
+  zc_power_expire(&gp->power,gp->time,gp->reloading);
+  zc_game_step(gp,input);
+ }
+ return transitioned;
 }

@@ -57,7 +57,7 @@ int zc_world_unpack(ZCWorld *w,const void *input,size_t size){
  ZCWorld candidate;if(!zc_world_init(&candidate,h.difficulty,h.rng))return 0;
  if(h.version>=8){memcpy(&candidate.crafting,data+sizeof h+4,sizeof candidate.crafting);if(!zc_crafting_valid(&candidate.crafting))goto fail;}
  candidate.round=h.round;
- if(!zc_wave_rules(h.round,h.difficulty,&candidate.wave)||h.left<0||h.left>candidate.wave.count)goto fail;
+ if(!zc_wave_rules(h.round,h.difficulty,&candidate.wave)||h.left<0||h.left>candidate.wave.count*3)goto fail;
  candidate.left=h.left;candidate.spawn_timer=h.spawn_timer;size_t offset=sizeof h+extra;
  ZCWorldEnemy **tail=&candidate.enemies;
  for(uint32_t i=0;i<h.enemies;i++){
