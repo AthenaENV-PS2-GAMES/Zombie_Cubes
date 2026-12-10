@@ -11,6 +11,7 @@
 
 /dist/*
 !/dist/BREW_000.05.Zombie Cubes.iso
+!/dist/ART/
 
 /native/*
 !/native/*.c
