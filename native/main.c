@@ -576,7 +576,7 @@ static void push_light(prim_tex_sprite *list,int *n,int max_n,float wx,float wy,
     int mh=zc_map_height();
     float cx=ox+(wx-camera_x)*sx_k,cy=oy+(mh*32-wy-camera_y)*sy_k;
     float rw=rad*2.f*sx_k,rh=rad*2.f*sy_k;
-    if(cx+rw*.5f<ox||cx-rw*.5f>ox+256.f/sx_k*sx_k+640.f)return;
+    if(cx+rw*.5f<ox||cx-rw*.5f>ox+640.f||cy+rh*.5f<oy||cy-rh*.5f>oy+448.f)return;
     list[(*n)++]=(prim_tex_sprite){cx-rw*.5f,cy-rh*.5f,0.f,0.f,rw,rh,64.f,64.f,col};
 }
 static void draw_world_lighting(const ZCWorld *w,const ZCGame *p1,const ZCGame *extras,int nplayers,int rx,int ry,int rw,int rh){
