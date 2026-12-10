@@ -902,14 +902,19 @@ static int run_game(int fixture){
             ui_draw_scrolling_bg(dt);
             if(screen_mode==1){
                 const char *opts[]={"Play","Continue","Character","Achievements","Statistics","Settings","Controls"};
-                if(athena_gamepad_core_just_pressed(0,PAD_UP)){menu_cursor=(menu_cursor+6)%7;athena_sfx_play(craft_click,-1);}
-                if(athena_gamepad_core_just_pressed(0,PAD_DOWN)){menu_cursor=(menu_cursor+1)%7;athena_sfx_play(craft_click,-1);}
-                if(athena_gamepad_core_just_pressed(0,PAD_LEFT)||athena_gamepad_core_just_pressed(0,PAD_RIGHT)){
-                    if(menu_cursor==5)menu_cursor=6;
-                    else if(menu_cursor==6)menu_cursor=5;
-                    else if(menu_cursor>=2&&menu_cursor<=4)menu_cursor=menu_cursor==2?3:menu_cursor==3?4:2;
-                    athena_sfx_play(craft_click,-1);
-                }
+                /* Spatial 2D menu navigation matching on-screen button layout:
+                 *       [0: Play]
+                 *     [1: Continue]
+                 * [2: Char] [3: Ach] [4: Stats]
+                 *    [5: Settings] [6: Controls] */
+                static const int nav_up[7]   ={5,0,1,1,1,2,4};
+                static const int nav_down[7] ={1,3,5,5,6,0,0};
+                static const int nav_left[7] ={0,1,4,2,3,6,5};
+                static const int nav_right[7]={0,1,3,4,2,6,5};
+                if(athena_gamepad_core_just_pressed(0,PAD_UP)){menu_cursor=nav_up[menu_cursor];athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_DOWN)){menu_cursor=nav_down[menu_cursor];athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){int nxt=nav_left[menu_cursor];if(nxt!=menu_cursor){menu_cursor=nxt;athena_sfx_play(craft_click,-1);}}
+                if(athena_gamepad_core_just_pressed(0,PAD_RIGHT)){int nxt=nav_right[menu_cursor];if(nxt!=menu_cursor){menu_cursor=nxt;athena_sfx_play(craft_click,-1);}}
                 if(athena_gamepad_core_just_pressed(0,PAD_CROSS)){
                     athena_sfx_play(craft_click,-1);menu_err=0;
                     if(menu_cursor==0){screen_mode=6;map_cursor=0;}
@@ -948,8 +953,7 @@ static int run_game(int fixture){
                 const char *mnames[]={"House","Laboratory","Plane","Casino"};
                 const char *msubs[]={"Classic survival","Secret research","Mid-air crisis","High stakes"};
                 const int mrect[4][4]={{0,0,179,80},{179,0,165,77},{344,0,164,77},{0,80,179,80}};
-                if(athena_gamepad_core_just_pressed(0,PAD_UP)){map_cursor=(map_cursor+3)%4;athena_sfx_play(craft_click,-1);}
-                if(athena_gamepad_core_just_pressed(0,PAD_DOWN)){map_cursor=(map_cursor+1)%4;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_UP)||athena_gamepad_core_just_pressed(0,PAD_DOWN)){map_cursor^=2;athena_sfx_play(craft_click,-1);}
                 if(athena_gamepad_core_just_pressed(0,PAD_LEFT)||athena_gamepad_core_just_pressed(0,PAD_RIGHT)){map_cursor^=1;athena_sfx_play(craft_click,-1);}
                 if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)){screen_mode=1;athena_sfx_play(craft_click,-1);}
                 if(athena_gamepad_core_just_pressed(0,PAD_CROSS)){
@@ -1050,8 +1054,8 @@ static int run_game(int fixture){
                 const char *diffs[]={"Easy","Normal","Hard"};
                 const char *dsub[]={"More HP","Original","Brutal"};
                 const int bests[3]={(int)profile.best_wave_easy,(int)profile.best_wave_normal,(int)profile.best_wave_hard};
-                if(athena_gamepad_core_just_pressed(0,PAD_UP)||athena_gamepad_core_just_pressed(0,PAD_LEFT)){diff_cursor=(diff_cursor+2)%3;athena_sfx_play(craft_click,-1);}
-                if(athena_gamepad_core_just_pressed(0,PAD_DOWN)||athena_gamepad_core_just_pressed(0,PAD_RIGHT)){diff_cursor=(diff_cursor+1)%3;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){diff_cursor=(diff_cursor+2)%3;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_RIGHT)){diff_cursor=(diff_cursor+1)%3;athena_sfx_play(craft_click,-1);}
                 if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)){screen_mode=9;athena_sfx_play(craft_click,-1);}
                 if(athena_gamepad_core_just_pressed(0,PAD_CROSS)){
                     athena_sfx_play(craft_click,-1);
@@ -1122,7 +1126,7 @@ static int run_game(int fixture){
                 }else if(char_tab==1){
                     if(athena_gamepad_core_just_pressed(0,PAD_UP)){char_cursor=(char_cursor+3)%4;athena_sfx_play(craft_click,-1);}
                     if(athena_gamepad_core_just_pressed(0,PAD_DOWN)){char_cursor=(char_cursor+1)%4;athena_sfx_play(craft_click,-1);}
-                    if(athena_gamepad_core_just_pressed(0,PAD_CROSS)||athena_gamepad_core_just_pressed(0,PAD_RIGHT)){
+                    if(athena_gamepad_core_just_pressed(0,PAD_CROSS)){
                         if(zc_profile_spend_skill(&profile,char_cursor)){zc_profile_save(&profile);athena_sfx_play(craft_click,-1);}
                         else athena_sfx_play(craft_buzz,-1);
                     }
@@ -1306,8 +1310,8 @@ static int run_game(int fixture){
         if(!upgrade_menu&&!craft_menu&&!key_game.active&&athena_gamepad_core_just_pressed(0,PAD_START)){paused=!paused;cursor=0;}
         if(paused){
             int pitems=fixture==0?5:4;
-            if(athena_gamepad_core_just_pressed(0,PAD_UP))cursor=(cursor+pitems-1)%pitems;
-            if(athena_gamepad_core_just_pressed(0,PAD_DOWN))cursor=(cursor+1)%pitems;
+            if(athena_gamepad_core_just_pressed(0,PAD_UP)){cursor=(cursor+pitems-1)%pitems;athena_sfx_play(craft_click,-1);}
+            if(athena_gamepad_core_just_pressed(0,PAD_DOWN)){cursor=(cursor+1)%pitems;athena_sfx_play(craft_click,-1);}
             if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE))paused=0;
             if(athena_gamepad_core_just_pressed(0,PAD_CROSS)){
                 if(cursor==0)paused=0;
@@ -1326,13 +1330,22 @@ static int run_game(int fixture){
         int craft_frame=craft_menu;
         if(craft_menu==1){
             if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)){craft_menu=0;craft_selected=0;athena_sfx_play(craft_click,-1);}
-            if(athena_gamepad_core_just_pressed(0,PAD_UP))craft_cursor=(craft_cursor+6)%7;
-            if(athena_gamepad_core_just_pressed(0,PAD_DOWN))craft_cursor=(craft_cursor+1)%7;
+            if(athena_gamepad_core_just_pressed(0,PAD_UP)){
+                craft_cursor=(craft_cursor<5)?6:(craft_cursor==5?2:5);
+                athena_sfx_play(craft_click,-1);
+            }
+            if(athena_gamepad_core_just_pressed(0,PAD_DOWN)){
+                craft_cursor=(craft_cursor<5)?5:(craft_cursor==5?6:0);
+                athena_sfx_play(craft_click,-1);
+            }
             if(craft_cursor<5){
                 if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){craft_cursor=(craft_cursor+4)%5;athena_sfx_play(craft_click,-1);}
                 if(athena_gamepad_core_just_pressed(0,PAD_RIGHT)){craft_cursor=(craft_cursor+1)%5;athena_sfx_play(craft_click,-1);}
             }
-            if(craft_cursor==6){if(athena_gamepad_core_just_pressed(0,PAD_LEFT))placement_kind=(placement_kind+3)%4;if(athena_gamepad_core_just_pressed(0,PAD_RIGHT))placement_kind=(placement_kind+1)%4;}
+            if(craft_cursor==6){
+                if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){placement_kind=(placement_kind+3)%4;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_RIGHT)){placement_kind=(placement_kind+1)%4;athena_sfx_play(craft_click,-1);}
+            }
             if(athena_gamepad_core_just_pressed(0,PAD_CROSS)){
                 if(craft_cursor<5){if(world.crafting.materials[craft_cursor]>0)craft_selected^=1u<<craft_cursor;}
                 else if(craft_cursor==6){if(world.crafting.traps[placement_kind]>0){craft_menu=2;trap_x=game.x;trap_y=game.y;}}
@@ -1355,10 +1368,15 @@ static int run_game(int fixture){
             upgrade_menu=1;upgrade_tab=(fixture==21)?0:1;upgrade_cursor=0;game.objects.boss_door_locked=1;in.action=0;printf("ZC_UPGRADE open=1 boss_locked=%d\n",game.objects.boss_door_locked);fflush(stdout);
         }
         if(upgrade_menu){
-            if(athena_gamepad_core_just_pressed(0,PAD_L1)||athena_gamepad_core_just_pressed(0,PAD_R1)||athena_gamepad_core_just_pressed(0,PAD_LEFT)||athena_gamepad_core_just_pressed(0,PAD_RIGHT)){upgrade_tab=1-upgrade_tab;upgrade_cursor=0;athena_sfx_play(craft_click,-1);}
+            if(athena_gamepad_core_just_pressed(0,PAD_L1)||athena_gamepad_core_just_pressed(0,PAD_R1)){upgrade_tab=1-upgrade_tab;upgrade_cursor=0;athena_sfx_play(craft_click,-1);}
             int limit=upgrade_tab==0?4:game.weapons.count;if(limit<1)limit=1;
-            if(athena_gamepad_core_just_pressed(0,PAD_UP))upgrade_cursor=(upgrade_cursor+limit-1)%limit;
-            if(athena_gamepad_core_just_pressed(0,PAD_DOWN))upgrade_cursor=(upgrade_cursor+1)%limit;
+            if(upgrade_tab==0){
+                if(athena_gamepad_core_just_pressed(0,PAD_UP)){upgrade_cursor=(upgrade_cursor+limit-1)%limit;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_DOWN)){upgrade_cursor=(upgrade_cursor+1)%limit;athena_sfx_play(craft_click,-1);}
+            }else{
+                if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){upgrade_cursor=(upgrade_cursor+limit-1)%limit;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_RIGHT)){upgrade_cursor=(upgrade_cursor+1)%limit;athena_sfx_play(craft_click,-1);}
+            }
             if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)){upgrade_menu=0;athena_sfx_play(craft_click,-1);}
             if(upgrade_frame&&athena_gamepad_core_just_pressed(0,PAD_CROSS)){
                 if(upgrade_tab==0){int bought=zc_world_buy_trap_upgrade(&world,&game,upgrade_cursor);if(!bought)athena_sfx_play(craft_buzz,-1);printf("ZC_UPGRADE buy=%d id=%d level=%d points=%d\n",bought,upgrade_cursor,(int)world.upgrades.level[upgrade_cursor],game.points);fflush(stdout);}
