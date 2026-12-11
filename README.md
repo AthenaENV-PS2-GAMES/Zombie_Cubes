@@ -25,9 +25,9 @@ A native PlayStation 2 port of **Zombie Cubes** (based on version 3.0.4) built w
 
 In the **Key Minigame** (locked doors), hold **`X`** to grab the key and push the **Left Stick / D-Pad up** to insert it into the keyhole.
 
-### Video output (1080i)
+### Co-op validation on PCSX2 (two simulated pads)
 
-Hold **R2** while launching to render at **1080i** (960×540 field-rendered, so no interlace flicker; the 640×448 game is centred 1:1 with square pixels). Without R2 the game keeps its standard 640×448 mode. If the mode cannot be set the game falls back automatically.
+`tools/validate_coop_pcsx2.py` plays six scripted 2P scenarios with real key presses in the private PCSX2 profile (Pad 1 = keyboard, Pad 2 = numpad via `xdotool`) and asserts on `ZC_COOP` markers: P2 shooting a barrel, mutual revive, a shared weapon crate, the time bonus held by P1 or by P2, and individual power-ups. Build the fixture ELFs with `ATHENA_CHECKOUT=<checkout> tools/build.sh --coop-test 22..27`, then run `tools/validate_coop_pcsx2.py [barrel|revive|crate|time-p1|time-p2|powers]`.
 
 ### Local multiplayer (1P–4P Split-Screen)
 

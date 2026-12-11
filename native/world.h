@@ -20,6 +20,8 @@ typedef struct {
     void (*bullet_hit)(void *context,float x,float y);void *bullet_hit_context;
     void (*player_death)(void *context,int explosive);void *player_death_context;
     void (*player_hit)(void *context);void *player_hit_context;
+    void (*extra_hit)(void *context,int index);void *extra_hit_context;                /* co-op players 2..4 (index 0..2) */
+    void (*extra_death)(void *context,int index,int explosive);void *extra_death_context;
     ZCWorldDamage damage;void *damage_context; /* Transient visual adapter. */
     ZCWorldSound sound;void *sound_context; /* Runtime adapter, never serialized. */
     ZCTrapUpgrades upgrades;
@@ -35,7 +37,7 @@ typedef struct {
     ZCDifficulty difficulty;ZCWaveRules wave;
     int round,left,failed;float spawn_timer;uint32_t rng,pickups,pickup_serial[8],enemy_serial;int last_pickup;
     int boss_spawned,boss_mode,boss_defeated,map_completed,bookshelf_pending,kills,bob_killed;
-    ZCGame *extra_players;int extra_player_count; /* Transient multiplayer targets, never serialized. */
+    ZCGame *p1;ZCGame *extra_players;int extra_player_count; /* Transient multiplayer targets, never serialized. */
 } ZCWorld;
 int zc_world_init(ZCWorld *world,ZCDifficulty difficulty,uint32_t seed);
 void zc_world_destroy(ZCWorld *world);

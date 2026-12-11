@@ -28,29 +28,10 @@
 #include "map_runtime.h"
 #include "font.h"
 #include <unistd.h>
-/* Optional 1080i output (hold R2 while launching): a 960x540 field-rendered surface (each field is a full image,
- * so no interlace flicker) with the 640x448 game centred 1:1 (square pixels, fully inside the overscan-safe area). */
-static int zc_hd=0;
-static float zc_hd_s=1.f,zc_hd_tx=0.f,zc_hd_ty=0.f;
-static void zc_hd_view(void){
+static void zc_view_reset(void){
     AthenaAffine2D m;athena_affine_identity(&m);
-    if(zc_hd){m.xx=m.yy=zc_hd_s;m.tx=zc_hd_tx;m.ty=zc_hd_ty;}
     athena_view_set(&m);
 }
-static void zc_set_clip(int x,int y,int w,int h){
-    if(!zc_hd){(athena_view_set_clip)(x,y,w,h);return;}
-    int x0=(int)(x*zc_hd_s+zc_hd_tx),y0=(int)(y*zc_hd_s+zc_hd_ty);
-    int x1=(int)((x+w)*zc_hd_s+zc_hd_tx+.999f),y1=(int)((y+h)*zc_hd_s+zc_hd_ty+.999f);
-    (athena_view_set_clip)(x0,y0,x1-x0,y1-y0);
-}
-#define athena_view_set_clip(x,y,w,h) zc_set_clip((x),(y),(w),(h))
-static int zc_video_pref=0; /* 1 = 1080i at next launch; stored in its own small file so old profiles stay valid */
-static void zc_video_pref_load(void){
-    void *d=NULL;size_t n=0;
-    if(zc_save_read_file("video.cfg",&d,&n)>=0&&d&&n>=1)zc_video_pref=((unsigned char*)d)[0]==1;
-    if(d)free(d);
-}
-static void zc_video_pref_save(void){unsigned char b=(unsigned char)zc_video_pref;zc_save_write_file("video.cfg",&b,1);}
 #define VIEW_W 640.0f
 #define VIEW_H 448.0f
 #define SCALE_X (640.0f/600.0f)
@@ -826,7 +807,7 @@ static void draw_world_lighting(const ZCWorld *w,const ZCGame *p1,const ZCGame *
     athena_graphics_set_blend_mode(ATHENA_BLEND_ADDITIVE);
     if(lmn>0)athena_image_draw_list(ui_light_halo,0.f,0.f,lm,lmn);
     athena_graphics_set_render_target(NULL);
-    zc_hd_view();
+    zc_view_reset();
     athena_render_target_bake_alpha(lightmap_rt);
     /* 2. Composite lightmap over viewport with hardware GS MULTIPLY */
     athena_view_set_clip(rx,ry,rw,rh);
@@ -949,25 +930,13 @@ static void draw_bullets_for(ZCGame *g,float dt,int freeze_smoke){
         }else if(b->smoke){int frame=zc_game_bullet_smoke_frame(b,freeze_smoke?0:dt);world_image(entities,128+frame*32,96,32,32,b->x-16,b->y-16,32,32,0);}
     }
 }
+static ZCPlayerVisual *zc_extra_vis;
+static void extra_player_hit_cb(void *context,int index){(void)context;zc_player_visual_hit(&zc_extra_vis[index]);}
+static void extra_player_death_cb(void *context,int index,int explosive){(void)context;zc_player_visual_death(&zc_extra_vis[index],explosive);}
 static int run_game(int fixture){
     graphics_service_init();
     athena_gamepad_core_set_drivers((AthenaGamepadDrivers){.multitap=true,.usb=true,.bluetooth=false});
     athena_gamepad_core_init();
-    AthenaScreenMode mode;athena_screen_get_mode(&mode);
-    if(fixture==0){
-        int force_std=0;zc_video_pref_load();zc_hd=zc_video_pref;
-        for(int i=0;i<20;i++){athena_gamepad_core_update();if(athena_gamepad_core_pressed(0,PAD_R2))zc_hd=1;if(athena_gamepad_core_pressed(0,PAD_R1))force_std=1;usleep(16000);}
-        if(force_std)zc_hd=0;
-        if(zc_hd){
-            AthenaScreenMode hd=mode;const char *err=NULL;
-            hd.mode=GS_MODE_DTV_1080I;hd.width=960;hd.height=540;hd.psm=GS_PSM_CT16;hd.interlace=GS_INTERLACED;hd.field=GS_FIELD;
-            hd.zbuffering=false;hd.double_buffering=true;hd.pass_count=0;
-            if(athena_screen_set_mode(&hd,&err)==ATHENA_SCREEN_OK){
-                zc_hd_s=1.f;zc_hd_tx=(960.f-640.f*zc_hd_s)*.5f;zc_hd_ty=(540.f-448.f*zc_hd_s)*.5f;zc_hd_view();
-                printf("ZC_VIDEO 1080i 960x540 CT16 scale=%.4f tx=%.1f free_vram=%u\n",zc_hd_s,zc_hd_tx,(unsigned)athena_screen_free_vram());fflush(stdout);
-            }else{zc_hd=0;printf("ZC_VIDEO 1080i failed: %s\n",err?err:"?");fflush(stdout);}
-        }
-    }
     white=athena_color_new(128,128,128,128);
     zc_map_select(ZC_MAP_HOUSE);
     if(!(pages[0]=image(zc_map_atlas_path(ZC_MAP_HOUSE))))return 1;
@@ -1082,9 +1051,10 @@ static int run_game(int fixture){
     int death_stage=0;
     int gore_stage=0,smoke_stage=0,projectile_stage=0;
     unsigned pistol_seen=0;
-    ZCPlayerVisual player_visual,extra_visuals[3];zc_player_visual_reset(&player_visual,&game);
+    ZCPlayerVisual player_visual,extra_visuals[3];zc_extra_vis=extra_visuals;zc_player_visual_reset(&player_visual,&game);
     ZCGame extra_players[3];
     float extra_cam_x[3]={0},extra_cam_y[3]={0},extra_stairs_fade[3]={0};
+    int extra_act_latch[3]={0},extra_sw_latch[3]={0},p1_act_latch=0,p1_sw_latch=0; /* one-frame presses survive frames that run no simulation step */
     int extra_reload[3]={0},player_joined[4]={1,0,0,0},player_skins_sel[4]={0,0,0,0},active_pads[4]={0,1,2,3};
     int num_players=1,boss_scaled=0;
     int go_display_rank=1,go_display_xp=0,go_xp_remaining=0,go_zc_pts=0,go_leveled_count=0;
@@ -1092,6 +1062,36 @@ static int run_game(int fixture){
     int live_xp_base_rank=1,live_levelup_rank=1;
     float live_levelup_timer=0.f;
     for(int pi=0;pi<3;pi++){zc_game_reset(&extra_players[pi]);zc_player_visual_reset(&extra_visuals[pi],&extra_players[pi]);}
+    /* Fixtures 22..27: two real pads (P1 keyboard, P2 numpad in the private PCSX2 profile) in a scripted co-op scene.
+     * 22 barrel shot by P2, 23 mutual revive, 24 shared weapon crate, 25/26 time bonus held by P1/P2, 27 individual power-ups. */
+    int coop_stage=0;
+    if(fixture>=22&&fixture<=28){
+        num_players=2;player_joined[1]=1;active_pads[0]=0;active_pads[1]=1;
+        world.spawn_timer=3600;world.left=1000; /* no spawns (timer) and no new round, which would auto-revive */
+        game.points=5000;extra_players[0].points=5000;
+        extra_players[0].x=game.x+40.f;
+        if(fixture==22){extra_players[0].x=game.x-96.f;zc_world_add_barrel(&world,game.x+104.f,game.y,1);}
+        if(fixture==23){game.hp=0;zc_player_visual_death(&player_visual,0);}
+        if(fixture==24){
+            ZCWeaponCrate *c=&world.crates[0];game.time=200.f;
+            game.x=c->x+16.f;game.y=c->y;extra_players[0].x=c->x+16.f;extra_players[0].y=c->y;
+        }
+        if(fixture==25||fixture==26){
+            extra_players[0].x=game.x-40.f;
+            zc_world_add(&world,0,400,900,256);
+            zc_world_add_drop(&world,7,fixture==25?game.x+120.f:extra_players[0].x-80.f,game.y,game.time);
+        }
+        if(fixture==28){game.hp=2;extra_players[0].hp=2;zc_world_add_drop(&world,6,extra_players[0].x+90.f,extra_players[0].y,game.time);}
+        if(fixture==27){
+            zc_world_add_drop(&world,6,game.x,game.y,game.time);
+            for(int id=2;id<=4;id++)zc_world_add_drop(&world,id,extra_players[0].x,extra_players[0].y,game.time);
+        }
+        camera_x=game.x+16-150.f;camera_y=zc_map_height()*32-game.y-16-180.f;
+        for(int pi=0;pi<3;pi++){extra_cam_x[pi]=extra_players[pi].x+16-150.f;extra_cam_y[pi]=zc_map_height()*32-extra_players[pi].y-16-180.f;}
+        zc_player_visual_reset(&extra_visuals[0],&extra_players[0]);
+        if(fixture!=23)zc_player_visual_reset(&player_visual,&game);
+        printf("ZC_COOP_READY scenario=%d p1=(%.0f,%.0f) p2=(%.0f,%.0f)\n",fixture,game.x,game.y,extra_players[0].x,extra_players[0].y);fflush(stdout);
+    }
     ZCCutsceneState cutscene;zc_cutscene_reset(&cutscene,ZC_MAP_HOUSE);
     int last_player_body=-2,char_tab=0,char_cursor=0,skin_cursor=0,ach_page=0,show_fps=0;
     camera_x=game.x+16-300;camera_y=zc_map_height()*32-game.y-16-180;
@@ -1102,7 +1102,6 @@ static int run_game(int fixture){
     ZCDifficulty active_diff=ZC_NORMAL;
     int damage_stage=0,fixture_freeze=fixture==16||fixture==19||fixture==20,traversal_stage=0,audio_stage=0,paused=0,cursor=0,message=0,frames=0,reload_pending=0,last_round=1;float message_time=0,stairs_fade=0,last_stairs_timer=0,wave_banner_timer=0;
     for(;;){
-        if(zc_hd)athena_graphics_clear_target(athena_color_new(0,0,0,128));
         float dt=athena_loop_clock_tick(&clock);athena_gamepad_core_update();int was_paused=paused,restarted=0;
         ui_anim_time+=dt;
         if(screen_mode!=0){
@@ -1468,19 +1467,18 @@ static int run_game(int fixture){
                 }
                 ui_button(240,382,160,36,"O: Back",15,1);
             }else if(screen_mode==4){
-                if(athena_gamepad_core_just_pressed(0,PAD_UP)||athena_gamepad_core_just_pressed(0,PAD_DOWN)){settings_cursor=(settings_cursor+(athena_gamepad_core_just_pressed(0,PAD_DOWN)?1:2))%3;athena_sfx_play(craft_click,-1);}
-                if(settings_cursor==2&&(athena_gamepad_core_just_pressed(0,PAD_LEFT)||athena_gamepad_core_just_pressed(0,PAD_RIGHT))){zc_video_pref=!zc_video_pref;athena_sfx_play(craft_click,-1);}
-                else if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){
+                if(athena_gamepad_core_just_pressed(0,PAD_UP)||athena_gamepad_core_just_pressed(0,PAD_DOWN)){settings_cursor=(settings_cursor+1)%2;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){
                     if(settings_cursor==0){profile.music_volume-=10;if(profile.music_volume<0)profile.music_volume=0;athena_sound_set_volume(profile.music_volume);}
                     else{profile.sfx_volume-=10;if(profile.sfx_volume<0)profile.sfx_volume=0;}
                     athena_sfx_play(craft_click,-1);
                 }
-                if(settings_cursor!=2&&athena_gamepad_core_just_pressed(0,PAD_RIGHT)){
+                if(athena_gamepad_core_just_pressed(0,PAD_RIGHT)){
                     if(settings_cursor==0){profile.music_volume+=10;if(profile.music_volume>100)profile.music_volume=100;athena_sound_set_volume(profile.music_volume);}
                     else{profile.sfx_volume+=10;if(profile.sfx_volume>100)profile.sfx_volume=100;}
                     athena_sfx_play(craft_click,-1);
                 }
-                if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)||athena_gamepad_core_just_pressed(0,PAD_CROSS)){zc_profile_save(&profile);zc_video_pref_save();screen_mode=1;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)||athena_gamepad_core_just_pressed(0,PAD_CROSS)){zc_profile_save(&profile);screen_mode=1;athena_sfx_play(craft_click,-1);}
                 ui_draw_overlay();
                 text_center(320,26,"Settings",26,athena_color_new(255,235,120,128));
                 const char *slabels[2]={"Music Volume","SFX Volume"};
@@ -1498,15 +1496,8 @@ static int run_game(int fixture){
                     char vb[16];snprintf(vb,sizeof vb,"%d%%",svals[i]);
                     text_color(480,ry+52,vb,18,white);
                 }
-                {
-                    int sel=(settings_cursor==2);
-                    ui_card(72,268,496,56,sel);
-                    text_color(100,276,"Video Output",18,sel?athena_color_new(255,235,120,128):white);
-                    text_color(100,298,zc_video_pref?"1080i  (960x540, no flicker)":"480i  (640x448, standard)",15,white);
-                    text_color(420,298,"< / >  Restart",13,athena_color_new(210,210,210,128));
-                }
-                ui_slot(72,334,496,28,0);
-                text_center(320,341,"Left / Right: Adjust",14,athena_color_new(210,210,210,128));
+                ui_slot(72,268,496,28,0);
+                text_center(320,275,"Left / Right: Adjust",14,athena_color_new(210,210,210,128));
                 ui_button(220,382,200,36,"X / O: Save & Back",15,1);
             }else if(screen_mode==5){
                 if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)||athena_gamepad_core_just_pressed(0,PAD_CROSS)){screen_mode=1;athena_sfx_play(craft_click,-1);}
@@ -1818,6 +1809,7 @@ static int run_game(int fixture){
         world.bullet_hit=zc_shot_effects_add;world.bullet_hit_context=&shot_effects;
         world.player_death=zc_player_visual_death;world.player_death_context=&player_visual;
         world.player_hit=zc_player_visual_hit;world.player_hit_context=&player_visual;
+        world.extra_hit=extra_player_hit_cb;world.extra_death=extra_player_death_cb;
         if(fixture==9&&fixture_freeze&&athena_gamepad_core_just_pressed(0,PAD_CROSS)){fixture_freeze=0;damage_stage=3;}
         if(fixture==13&&smoke_stage==1&&athena_gamepad_core_just_pressed(0,PAD_CROSS))smoke_stage=2;
         if(fixture==14&&gore_stage==2&&athena_gamepad_core_just_pressed(0,PAD_CROSS))gore_stage=3;
@@ -1873,6 +1865,14 @@ static int run_game(int fixture){
             if(athena_gamepad_core_just_pressed(pad,PAD_SQUARE))extra_reload[pi]=1;
             extra_in[pi]=(ZCInput){mp.x,-mp.y,ap.x,-ap.y,athena_gamepad_core_pressed(pad,PAD_R1)||fabsf(ap.x)>.3f||fabsf(ap.y)>.3f,0,athena_gamepad_core_just_pressed(pad,PAD_CROSS),athena_gamepad_core_just_pressed(pad,PAD_L1)||athena_gamepad_core_just_pressed(pad,PAD_TRIANGLE)};
         }
+        if(in.action)p1_act_latch=1;
+        if(in.switch_weapon)p1_sw_latch=1;
+        in.action=p1_act_latch;in.switch_weapon=p1_sw_latch;
+        for(int pi=0;pi<num_players-1&&pi<3;pi++){
+            if(extra_in[pi].action)extra_act_latch[pi]=1;
+            if(extra_in[pi].switch_weapon)extra_sw_latch[pi]=1;
+            extra_in[pi].action=extra_act_latch[pi];extra_in[pi].switch_weapon=extra_sw_latch[pi];
+        }
         int steps=athena_loop_clock_steps(&clock,1.0f/60.0f,5);
         for(int n=0;n<steps;n++)if(!upgrade_frame&&!craft_frame&&!paused&&!mini_frame&&!fixture_freeze&&!cutscene.active){float prior_x=game.x,prior_y=game.y;in.reload=reload_pending;reload_pending=0;int before=game.magazine,was_reloading=game.reloading,old_floor=game.floor;uint32_t old_doors=game.objects.open_doors,old_shot_serial=game.weapons.shot_serial,old_dry_serial=game.weapons.dry_serial;uint32_t old_pickups[8];for(int id=1;id<=7;id++)old_pickups[id]=world.pickup_serial[id];if(fixture==5&&in.action){for(ZCWorldEnemy *red=world.enemies;red;red=red->next)if(red->enemy.state.type==1&&!red->enemy.state.dead){zc_world_hit(&world,&game,red,1);printf("ZC_WALL destroyed=%u blocked=%d nav=%d\n",(unsigned)game.objects.destroyed_walls,zc_game_blocked(&game,1360,1456,0),zc_nav_passable(42,45,&game));fflush(stdout);break;}}
             if(fixture==6&&in.action){int visible=0;for(ZCWorldEnemy *enemy=world.enemies;enemy;enemy=enemy->next){int top=enemy->enemy.state.type<4;enemy->enemy.state.y=game.y+(top?174:-199);ZCEnemyWarning warning;visible+=zc_enemy_warning(&enemy->enemy.state,game.y,&warning);}printf("ZC_WARNINGS hidden=%d\n",visible);fflush(stdout);}
@@ -1922,7 +1922,6 @@ static int run_game(int fixture){
             if(!was_reloading&&game.reloading&&reload)athena_sfx_play(reload,-1);
             if(fixture==21&&in.action){printf("ZC_GENERATOR power=%d gas=%d\n",(int)world.upgrades.power,(int)world.crafting.materials[3]);fflush(stdout);}
             if(num_players>1){
-                float dmg_mult=1.f+profile.skill_damage*0.05f+profile.perm_weapon*0.10f;
                 for(int pi=0;pi<num_players-1&&pi<3;pi++){
                     ZCGame *gp=&extra_players[pi];
                     gp->objects=game.objects;
@@ -1938,27 +1937,6 @@ static int run_game(int fixture){
                         if(gp->weapons.dry_serial!=old_dry&&dry_sfx)athena_sfx_play(dry_sfx,-1);
                         if(!was_reloading_p&&gp->reloading&&reload)athena_sfx_play(reload,-1);
                         for(int id=1;id<=7;id++)for(uint32_t ev=0;ev<world.pickup_serial[id]-old_pk_p[id];ev++)if(pickup_sound)athena_sfx_play(pickup_sound,-1);
-                        for(int bi=0;bi<ZC_BULLETS;bi++){
-                            ZCBullet *b=&gp->bullets[bi];
-                            if(!b->active)continue;
-                            for(ZCWorldEnemy *en=world.enemies;en;en=en->next){
-                                if(en->enemy.state.dead||en->enemy.state.floor!=gp->floor)continue;
-                                float ex=en->is_boss?en->enemy.state.x+16.f:en->enemy.state.x;
-                                float ey=en->is_boss?en->enemy.state.y+16.f:en->enemy.state.y;
-                                float es=en->is_boss?69.f:(en->enemy.state.type==4?16.f:32.f);
-                                if(b->x+4>ex&&b->x-4<ex+es&&b->y+4>ey&&b->y-4<ey+es){
-                                    zc_world_hit(&world,gp,en,b->damage*dmg_mult);
-                                    b->passed_count++;
-                                    if(b->passed_count>=b->pass_through){b->active=0;b->smoke=1;b->smoke_time=0;}
-                                    break;
-                                }
-                            }
-                            if(b->active&&world.robot.active&&!world.robot.dead&&b->x+4>world.robot.x&&b->x-4<world.robot.x+32&&b->y+4>world.robot.y&&b->y-4<world.robot.y+32){
-                                world.robot.hp-=b->damage*dmg_mult;
-                                if(world.robot.hp<=0){world.robot.hp=0;world.robot.dead=1;world.boss_mode=0;world.boss_defeated=1;}
-                                b->active=0;b->smoke=1;b->smoke_time=0;
-                            }
-                        }
                         for(ZCWorldEnemy *en=world.enemies;en;en=en->next){
                             if(en->enemy.state.dead||en->enemy.state.floor!=gp->floor)continue;
                             if(fabsf(en->enemy.state.x-gp->x)<22.f&&fabsf(en->enemy.state.y-gp->y)<22.f){
@@ -1981,8 +1959,30 @@ static int run_game(int fixture){
                 }
             }
             in.action=0;in.switch_weapon=0;}
+        if(steps>0||upgrade_frame||craft_frame||paused||mini_frame||fixture_freeze||cutscene.active){
+            p1_act_latch=p1_sw_latch=0;
+            for(int pi=0;pi<3;pi++)extra_act_latch[pi]=extra_sw_latch[pi]=0;
+        }
         if(fixture==19&&(floor_stage==1||floor_stage==3)){
             fixture_freeze=1;floor_stage++;printf("ZC_FLOOR stage=%d nailhp=%.0f nail=%.0f oil=%.0f oiled=%.1f\n",floor_stage,world.enemies->enemy.state.hp,world.floor_traps[0]->duration,world.floor_traps[1]->duration,world.enemies->next->oil);fflush(stdout);
+        }
+        if(fixture>=22&&fixture<=28){
+            static int pts[2]={-1,-1},wid[2]={-1,-1},hpv[2]={-1,-1},bar_exp=-1,tick=0;
+            ZCGame *pl[2]={&game,&extra_players[0]};
+            for(int i=0;i<2;i++){
+                int wp=pl[i]->weapons.slots[pl[i]->weapons.active].id;
+                if(pl[i]->points!=pts[i]||wp!=wid[i]){printf("ZC_COOP buy p=%d points=%d weapon=%d slots=%d\n",i+1,pl[i]->points,wp,pl[i]->weapons.count);pts[i]=pl[i]->points;wid[i]=wp;}
+                if(pl[i]->hp!=hpv[i]){printf("ZC_COOP hp p=%d hp=%d\n",i+1,pl[i]->hp);hpv[i]=pl[i]->hp;}
+            }
+            int be=0;for(ZCBarrel *b=world.barrels;b;b=b->next)be+=b->exploding!=0;
+            if(be!=bar_exp){printf("ZC_COOP barrels exploding=%d\n",be);bar_exp=be;}
+            if(fixture==23&&coop_stage==0&&game.hp>0){coop_stage=1;printf("ZC_COOP revived p=1 by=2 hp=%d\n",game.hp);extra_players[0].hp=0;zc_player_visual_death(&extra_visuals[0],0);}
+            else if(fixture==23&&coop_stage==1&&extra_players[0].hp>0){coop_stage=2;printf("ZC_COOP revived p=2 by=1 hp=%d\n",extra_players[0].hp);}
+            if(++tick%30==0){
+                float zx=-1,zy=-1;if(world.enemies){zx=world.enemies->enemy.state.x;zy=world.enemies->enemy.state.y;}
+                printf("ZC_COOP tick zombie=(%.1f,%.1f) p1_power=%u p1_armor=%d p2_power=%u p2_armor=%d p1_spd=%d p2_spd=%d\n",zx,zy,(unsigned)game.power.active,game.power.armor,(unsigned)extra_players[0].power.active,extra_players[0].power.armor,(int)game.x,(int)extra_players[0].x);
+                fflush(stdout);
+            }
         }
         if(fixture==17&&barrel_stage==1&&world.barrels&&world.barrels->exploding){fixture_freeze=1;barrel_stage=2;for(ZCBarrel *b=world.barrels;b;b=b->next)b->animation=.45f;printf("ZC_BARREL peak hp=%d points=%d chain=%d\n",game.hp,game.points,world.barrels->next&&world.barrels->next->exploding);fflush(stdout);}
         if(fixture==18&&world.crafting.opened!=seen_boxes){seen_boxes=world.crafting.opened;printf("ZC_BOX opened=%u\n",(unsigned)seen_boxes);fflush(stdout);}
