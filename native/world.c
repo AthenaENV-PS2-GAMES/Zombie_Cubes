@@ -137,13 +137,38 @@ void zc_world_explode_barrel(ZCWorld *w,ZCGame *g,ZCBarrel *b){
  for(ZCBarrel *other=w->barrels;other;other=other->next)
   if(other!=b&&barrel_overlap(other,b->x-46,b->y-16,128))zc_world_explode_barrel(w,g,other);
 }
+/* Doors are shared world objects: in co-op the price is paid from the buyer's wallet first, then teammates'. */
+static ZCDoorResult team_door(ZCWorld *w,ZCGame *p1,ZCGame *buyer,int id){
+    int n=(w->extra_players&&w->extra_player_count>0)?w->extra_player_count:0;
+    if(n==0)return zc_house_door_action(&p1->objects,id,buyer->x,buyer->y,&buyer->points);
+    int total=p1->points;for(int i=0;i<n;i++)total+=w->extra_players[i].points;
+    int pool=total;ZCDoorResult r=zc_house_door_action(&p1->objects,id,buyer->x,buyer->y,&pool);
+    int spent=total-pool;
+    if(spent>0){
+        ZCGame *order[5];int c=0;order[c++]=buyer;if(buyer!=p1)order[c++]=p1;
+        for(int i=0;i<n;i++)if(&w->extra_players[i]!=buyer)order[c++]=&w->extra_players[i];
+        for(int i=0;i<c&&spent>0;i++){int take=order[i]->points<spent?order[i]->points:spent;order[i]->points-=take;spent-=take;}
+    }
+    return r;
+}
+static int team_pay(ZCWorld *w,ZCGame *p1,ZCGame *buyer,int cost){
+    int n=(w->extra_players&&w->extra_player_count>0)?w->extra_player_count:0;
+    int total=p1->points;for(int i=0;i<n;i++)total+=w->extra_players[i].points;
+    if(n==0)total=buyer->points;
+    if(total<cost)return 0;
+    if(n==0){buyer->points-=cost;return 1;}
+    ZCGame *order[5];int c=0;order[c++]=buyer;if(buyer!=p1)order[c++]=p1;
+    for(int i=0;i<n;i++)if(&w->extra_players[i]!=buyer)order[c++]=&w->extra_players[i];
+    for(int i=0;i<c&&cost>0;i++){int take=order[i]->points<cost?order[i]->points:cost;order[i]->points-=take;cost-=take;}
+    return 1;
+}
 void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
     const ZCMapDef *def=zc_campaign_map_def(w->map_id);
     if(w->map_id==ZC_MAP_HOUSE){
         zc_house_generate_code(&g->objects,w->rng^0xa73c91d5u);
         if(g->hp>0){
             int transition=zc_house_stairs(&g->x,&g->y,&g->floor,&g->stairs_timer,g->time,32,0,g->floor);
-            if(transition){g->hit_timer=g->time;if(transition<0)g->objects.boss_door_locked=1;for(ZCWorldEnemy *n=w->enemies;n;n=n->next)n->enemy.state.route_floor=0;}
+            if(transition){g->hit_timer=g->time;if(transition<0&&!w->boss_defeated)g->objects.boss_door_locked=1;for(ZCWorldEnemy *n=w->enemies;n;n=n->next)n->enemy.state.route_floor=0;}
         }
     }else if(g->hp>0&&g->time-g->stairs_timer>1.5f){
         for(int i=0;i<def->stair_count;i++){
@@ -208,7 +233,7 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
         }
     }
     if(w->map_id==ZC_MAP_HOUSE){
-        if(g->hp>0&&input.action)for(int id=1;id<=9;id++)zc_house_door_action(&g->objects,id,g->x,g->y,&g->points);
+        if(g->hp>0&&input.action)for(int id=1;id<=9;id++)team_door(w,g,g,id);
     }else if(g->hp>0&&input.action){
         /* Campaign map doors */
         for(int i=0;i<def->door_count;i++){
@@ -223,8 +248,8 @@ void zc_world_step(ZCWorld *w,ZCGame *g,ZCInput input){
                     zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
                     if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
                 }else if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
-            }else if(g->points>=d->cost){
-                g->points-=d->cost;w->campaign.open_doors|=1u<<i;
+            }else if(team_pay(w,g,g,d->cost)){
+                w->campaign.open_doors|=1u<<i;
                 int tx=(int)d->x/32,ty=(int)d->y/32;
                 zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
                 if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
@@ -667,7 +692,7 @@ int zc_world_buy_weapon_upgrade(ZCWorld *w,ZCGame *g,int slot){
   return 0;
  }
  g->reloading=0;g->reload_timer=0;zc_game_sync_weapon(g);
- g->objects.boss_door_locked=1;
+ if(!w->boss_defeated)g->objects.boss_door_locked=1;
  if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);
  return 1;
 }
@@ -684,7 +709,7 @@ int zc_world_step_extra_player(ZCWorld *w,ZCGame *p1,ZCGame *gp,ZCInput input){
    int transition=zc_house_stairs(&gp->x,&gp->y,&gp->floor,&gp->stairs_timer,gp->time,32,0,gp->floor);
    if(transition){
     gp->hit_timer=gp->time;
-    if(transition<0){p1->objects.boss_door_locked=1;gp->objects.boss_door_locked=1;}
+    if(transition<0&&!w->boss_defeated){p1->objects.boss_door_locked=1;gp->objects.boss_door_locked=1;}
     for(ZCWorldEnemy *n=w->enemies;n;n=n->next)n->enemy.state.route_floor=0;
     transitioned=1;
    }
@@ -751,7 +776,7 @@ int zc_world_step_extra_player(ZCWorld *w,ZCGame *p1,ZCGame *gp,ZCInput input){
    if(w->map_id==ZC_MAP_HOUSE){
     uint32_t old_doors=p1->objects.open_doors;
     for(int id=1;id<=9;id++){
-     ZCDoorResult dr=zc_house_door_action(&p1->objects,id,gp->x,gp->y,&gp->points);
+     ZCDoorResult dr=team_door(w,p1,gp,id);
      if((dr==ZC_DOOR_NO_KEY||dr==ZC_DOOR_NO_POINTS)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
     }
     gp->objects=p1->objects;
@@ -772,8 +797,8 @@ int zc_world_step_extra_player(ZCWorld *w,ZCGame *p1,ZCGame *gp,ZCInput input){
        zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
        if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);
       }else if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
-     }else if(gp->points>=d->cost){
-      gp->points-=d->cost;w->campaign.open_doors|=1u<<i;
+     }else if(team_pay(w,p1,gp,d->cost)){
+      w->campaign.open_doors|=1u<<i;
       int tx=(int)d->x/32,ty=(int)d->y/32;
       zc_map_clear_cell(tx,ty);if(d->sideways)zc_map_clear_cell(tx,ty+1);
       if(w->sound)w->sound(w->sound_context,ZC_SOUND_DOOR,1.f);

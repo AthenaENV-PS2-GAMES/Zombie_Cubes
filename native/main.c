@@ -1,5 +1,7 @@
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <libpad.h>
 #include <athena.h>
 #include <athena/color.h>
@@ -25,6 +27,30 @@
 #include "cutscene.h"
 #include "map_runtime.h"
 #include "font.h"
+#include <unistd.h>
+/* Optional 1080i output (hold R2 while launching): a 960x540 field-rendered surface (each field is a full image,
+ * so no interlace flicker) with the 640x448 game centred 1:1 (square pixels, fully inside the overscan-safe area). */
+static int zc_hd=0;
+static float zc_hd_s=1.f,zc_hd_tx=0.f,zc_hd_ty=0.f;
+static void zc_hd_view(void){
+    AthenaAffine2D m;athena_affine_identity(&m);
+    if(zc_hd){m.xx=m.yy=zc_hd_s;m.tx=zc_hd_tx;m.ty=zc_hd_ty;}
+    athena_view_set(&m);
+}
+static void zc_set_clip(int x,int y,int w,int h){
+    if(!zc_hd){(athena_view_set_clip)(x,y,w,h);return;}
+    int x0=(int)(x*zc_hd_s+zc_hd_tx),y0=(int)(y*zc_hd_s+zc_hd_ty);
+    int x1=(int)((x+w)*zc_hd_s+zc_hd_tx+.999f),y1=(int)((y+h)*zc_hd_s+zc_hd_ty+.999f);
+    (athena_view_set_clip)(x0,y0,x1-x0,y1-y0);
+}
+#define athena_view_set_clip(x,y,w,h) zc_set_clip((x),(y),(w),(h))
+static int zc_video_pref=0; /* 1 = 1080i at next launch; stored in its own small file so old profiles stay valid */
+static void zc_video_pref_load(void){
+    void *d=NULL;size_t n=0;
+    if(zc_save_read_file("video.cfg",&d,&n)>=0&&d&&n>=1)zc_video_pref=((unsigned char*)d)[0]==1;
+    if(d)free(d);
+}
+static void zc_video_pref_save(void){unsigned char b=(unsigned char)zc_video_pref;zc_save_write_file("video.cfg",&b,1);}
 #define VIEW_W 640.0f
 #define VIEW_H 448.0f
 #define SCALE_X (640.0f/600.0f)
@@ -169,7 +195,7 @@ static const char *build_player_prompt(const ZCWorld *w,const ZCGame *p1,const Z
                 if(gp->x<d->x+44&&gp->x+32>d->x-12&&gp->y<d->y+44&&gp->y+32>d->y-12){
                     if(d->key)return (p1->objects.keys&d->key)?"X: Unlock Door":"Need Key";
                     if(d->lock)return "X: Enter Padlock Code";
-                    snprintf(pbuf,psz,"X: Open Door (%d pts)",d->cost);return pbuf;
+                    snprintf(pbuf,psz,"X: Open Door (%d Points)",d->cost);return pbuf;
                 }
             }
         }
@@ -179,7 +205,7 @@ static const char *build_player_prompt(const ZCWorld *w,const ZCGame *p1,const Z
             const ZCMapDoor *d=&def->doors[i];
             if(gp->x<d->x+44.f&&gp->x+32.f>d->x-12.f&&gp->y<d->y+44.f&&gp->y+32.f>d->y-12.f){
                 if(d->key_bit)return (w->campaign.keys_held&(uint32_t)d->key_bit)?"X: Unlock Door":"Need Key";
-                snprintf(pbuf,psz,"X: Open Door (%d pts)",d->cost);return pbuf;
+                snprintf(pbuf,psz,"X: Open Door (%d Points)",d->cost);return pbuf;
             }
         }
         if(w->map_id==ZC_MAP_LAB&&!w->campaign.blackboard_solved&&gp->x<3508.f&&gp->x+32.f>3436.f&&gp->y<756.f&&gp->y+32.f>684.f)
@@ -206,10 +232,10 @@ static const char *build_player_prompt(const ZCWorld *w,const ZCGame *p1,const Z
     for(int i=0;i<w->crate_count&&i<ZC_MAX_CRATES;i++){
         const ZCWeaponCrate *c=&w->crates[i];
         if(zc_weapon_crate_in_range(c,gp->x,gp->y)){
-            if(c->random_box){snprintf(pbuf,psz,"X: Random Box (1000 pts)");return pbuf;}
+            if(c->random_box){snprintf(pbuf,psz,"X: Random Box (1250 pts)");return pbuf;}
             const ZCWeaponSpec *ws=zc_weapon_spec(c->weapon_id);
             int owned=0;
-            for(int s=0;s<gp->weapons.count;s++)if(gp->weapons.slots[s].id==c->weapon_id){owned=1;break;}
+            owned=(gp->weapons.count>0&&gp->weapons.slots[gp->weapons.active].id==c->weapon_id); /* WeaponCrate.java: ammo only for the weapon in hand */
             if(owned){snprintf(pbuf,psz,"X: %s Ammo (%d pts)",ws->name,ws->ammo_cost);return pbuf;}
             snprintf(pbuf,psz,"X: Buy %s (%d pts)",ws->name,ws->crate_cost);return pbuf;
         }
@@ -683,13 +709,24 @@ static void draw_crafting(const ZCCrafting *c,int cursor,unsigned selected,int p
 }
 static void draw_material_boxes(ZCWorld *w,const ZCGame *g){
     const ZCMapDef *def=zc_campaign_map_def(w->map_id);
-    for(int i=0;i<def->box_count&&i<4;i++){
+    /* ZCCrafting only keeps icon state for boxes 0..3 (its layout is part of saved snapshots), but the Plane has 7 boxes
+     * and the Casino more: boxes 4..7 get their rising icon from local, non-serialised state. */
+    static int xitem[8];static float xrise[8],xtime[8];static uint32_t prev_opened;static int32_t prev_mat[5];static int synced;
+    if(!synced||((w->crafting.opened&~prev_opened)==0&&w->crafting.opened!=prev_opened)){for(int i=0;i<8;i++)xitem[i]=0;memcpy(prev_mat,w->crafting.materials,sizeof prev_mat);prev_opened=w->crafting.opened;synced=1;}
+    uint32_t fresh=w->crafting.opened&~prev_opened;
+    for(int i=4;i<8;i++)if(fresh&(1u<<i)){
+        for(int m=0;m<5;m++)if(w->crafting.materials[m]>prev_mat[m]){xitem[i]=m+1;xrise[i]=0;xtime[i]=g->time;break;}
+    }
+    if(fresh||w->crafting.opened!=prev_opened){memcpy(prev_mat,w->crafting.materials,sizeof prev_mat);prev_opened=w->crafting.opened;}
+    for(int i=0;i<def->box_count&&i<8;i++){
         float x=def->boxes[i].x,y=def->boxes[i].y;int opened=(w->crafting.opened>>i)&1;
         world_image(material_boxes,opened*64,0,64,64,x-16,y-16,64,64,0);
-        if(w->crafting.item[i]){
-            world_image(material_icons,(w->crafting.item[i]-1)*32,0,32,32,x,y+10+w->crafting.rise[i],32,32,0);
-            if(w->crafting.rise[i]<30){w->crafting.rise[i]++;w->crafting.timer[i]=g->time;}
-            else if(g->time-w->crafting.timer[i]>2){w->crafting.item[i]=0;w->crafting.rise[i]=0;}
+        int *item=i<4?&w->crafting.item[i]:&xitem[i];
+        float *rise=i<4?&w->crafting.rise[i]:&xrise[i],*timer=i<4?&w->crafting.timer[i]:&xtime[i];
+        if(*item){
+            world_image(material_icons,(*item-1)*32,0,32,32,x,y+10+*rise,32,32,0);
+            if(*rise<30){(*rise)++;*timer=g->time;}
+            else if(g->time-*timer>2){*item=0;*rise=0;}
         }
     }
 }
@@ -783,11 +820,13 @@ static void draw_world_lighting(const ZCWorld *w,const ZCGame *p1,const ZCGame *
     }
     /* 1. Build 256x256 offscreen lightmap in VRAM */
     int amb=w->upgrades.power?94:74;
+    {AthenaAffine2D id;athena_affine_identity(&id);athena_view_set(&id);}
     athena_graphics_set_render_target(lightmap_rt);
     athena_graphics_clear_target(athena_color_new(amb,amb,amb,128));
     athena_graphics_set_blend_mode(ATHENA_BLEND_ADDITIVE);
     if(lmn>0)athena_image_draw_list(ui_light_halo,0.f,0.f,lm,lmn);
     athena_graphics_set_render_target(NULL);
+    zc_hd_view();
     athena_render_target_bake_alpha(lightmap_rt);
     /* 2. Composite lightmap over viewport with hardware GS MULTIPLY */
     athena_view_set_clip(rx,ry,rw,rh);
@@ -915,6 +954,20 @@ static int run_game(int fixture){
     athena_gamepad_core_set_drivers((AthenaGamepadDrivers){.multitap=true,.usb=true,.bluetooth=false});
     athena_gamepad_core_init();
     AthenaScreenMode mode;athena_screen_get_mode(&mode);
+    if(fixture==0){
+        int force_std=0;zc_video_pref_load();zc_hd=zc_video_pref;
+        for(int i=0;i<20;i++){athena_gamepad_core_update();if(athena_gamepad_core_pressed(0,PAD_R2))zc_hd=1;if(athena_gamepad_core_pressed(0,PAD_R1))force_std=1;usleep(16000);}
+        if(force_std)zc_hd=0;
+        if(zc_hd){
+            AthenaScreenMode hd=mode;const char *err=NULL;
+            hd.mode=GS_MODE_DTV_1080I;hd.width=960;hd.height=540;hd.psm=GS_PSM_CT16;hd.interlace=GS_INTERLACED;hd.field=GS_FIELD;
+            hd.zbuffering=false;hd.double_buffering=true;hd.pass_count=0;
+            if(athena_screen_set_mode(&hd,&err)==ATHENA_SCREEN_OK){
+                zc_hd_s=1.f;zc_hd_tx=(960.f-640.f*zc_hd_s)*.5f;zc_hd_ty=(540.f-448.f*zc_hd_s)*.5f;zc_hd_view();
+                printf("ZC_VIDEO 1080i 960x540 CT16 scale=%.4f tx=%.1f free_vram=%u\n",zc_hd_s,zc_hd_tx,(unsigned)athena_screen_free_vram());fflush(stdout);
+            }else{zc_hd=0;printf("ZC_VIDEO 1080i failed: %s\n",err?err:"?");fflush(stdout);}
+        }
+    }
     white=athena_color_new(128,128,128,128);
     zc_map_select(ZC_MAP_HOUSE);
     if(!(pages[0]=image(zc_map_atlas_path(ZC_MAP_HOUSE))))return 1;
@@ -1049,6 +1102,7 @@ static int run_game(int fixture){
     ZCDifficulty active_diff=ZC_NORMAL;
     int damage_stage=0,fixture_freeze=fixture==16||fixture==19||fixture==20,traversal_stage=0,audio_stage=0,paused=0,cursor=0,message=0,frames=0,reload_pending=0,last_round=1;float message_time=0,stairs_fade=0,last_stairs_timer=0,wave_banner_timer=0;
     for(;;){
+        if(zc_hd)athena_graphics_clear_target(athena_color_new(0,0,0,128));
         float dt=athena_loop_clock_tick(&clock);athena_gamepad_core_update();int was_paused=paused,restarted=0;
         ui_anim_time+=dt;
         if(screen_mode!=0){
@@ -1414,26 +1468,27 @@ static int run_game(int fixture){
                 }
                 ui_button(240,382,160,36,"O: Back",15,1);
             }else if(screen_mode==4){
-                if(athena_gamepad_core_just_pressed(0,PAD_UP)||athena_gamepad_core_just_pressed(0,PAD_DOWN)){settings_cursor=1-settings_cursor;athena_sfx_play(craft_click,-1);}
-                if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){
+                if(athena_gamepad_core_just_pressed(0,PAD_UP)||athena_gamepad_core_just_pressed(0,PAD_DOWN)){settings_cursor=(settings_cursor+(athena_gamepad_core_just_pressed(0,PAD_DOWN)?1:2))%3;athena_sfx_play(craft_click,-1);}
+                if(settings_cursor==2&&(athena_gamepad_core_just_pressed(0,PAD_LEFT)||athena_gamepad_core_just_pressed(0,PAD_RIGHT))){zc_video_pref=!zc_video_pref;athena_sfx_play(craft_click,-1);}
+                else if(athena_gamepad_core_just_pressed(0,PAD_LEFT)){
                     if(settings_cursor==0){profile.music_volume-=10;if(profile.music_volume<0)profile.music_volume=0;athena_sound_set_volume(profile.music_volume);}
                     else{profile.sfx_volume-=10;if(profile.sfx_volume<0)profile.sfx_volume=0;}
                     athena_sfx_play(craft_click,-1);
                 }
-                if(athena_gamepad_core_just_pressed(0,PAD_RIGHT)){
+                if(settings_cursor!=2&&athena_gamepad_core_just_pressed(0,PAD_RIGHT)){
                     if(settings_cursor==0){profile.music_volume+=10;if(profile.music_volume>100)profile.music_volume=100;athena_sound_set_volume(profile.music_volume);}
                     else{profile.sfx_volume+=10;if(profile.sfx_volume>100)profile.sfx_volume=100;}
                     athena_sfx_play(craft_click,-1);
                 }
-                if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)||athena_gamepad_core_just_pressed(0,PAD_CROSS)){zc_profile_save(&profile);screen_mode=1;athena_sfx_play(craft_click,-1);}
+                if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)||athena_gamepad_core_just_pressed(0,PAD_CROSS)){zc_profile_save(&profile);zc_video_pref_save();screen_mode=1;athena_sfx_play(craft_click,-1);}
                 ui_draw_overlay();
                 text_center(320,26,"Settings",26,athena_color_new(255,235,120,128));
                 const char *slabels[2]={"Music Volume","SFX Volume"};
                 const int svals[2]={(int)profile.music_volume,(int)profile.sfx_volume};
                 for(int i=0;i<2;i++){
-                    float ry=96.f+i*116.f;
+                    float ry=78.f+i*92.f;
                     int sel=(settings_cursor==i);
-                    ui_card(72,ry,496,94,sel);
+                    ui_card(72,ry,496,86,sel);
                     if(ui_buttons){
                         int muted=(svals[i]==0);
                         athena_image_draw(ui_buttons,92,ry+27,40,40,muted?73:55,1,muted?89:71,17,0,white);
@@ -1443,8 +1498,15 @@ static int run_game(int fixture){
                     char vb[16];snprintf(vb,sizeof vb,"%d%%",svals[i]);
                     text_color(480,ry+52,vb,18,white);
                 }
+                {
+                    int sel=(settings_cursor==2);
+                    ui_card(72,268,496,56,sel);
+                    text_color(100,276,"Video Output",18,sel?athena_color_new(255,235,120,128):white);
+                    text_color(100,298,zc_video_pref?"1080i  (960x540, no flicker)":"480i  (640x448, standard)",15,white);
+                    text_color(420,298,"< / >  Restart",13,athena_color_new(210,210,210,128));
+                }
                 ui_slot(72,334,496,28,0);
-                text_center(320,341,"Left / Right: Adjust Volume",14,athena_color_new(210,210,210,128));
+                text_center(320,341,"Left / Right: Adjust",14,athena_color_new(210,210,210,128));
                 ui_button(220,382,200,36,"X / O: Save & Back",15,1);
             }else if(screen_mode==5){
                 if(athena_gamepad_core_just_pressed(0,PAD_CIRCLE)||athena_gamepad_core_just_pressed(0,PAD_CROSS)){screen_mode=1;athena_sfx_play(craft_click,-1);}
@@ -1940,6 +2002,8 @@ static int run_game(int fixture){
             extra_cam_x[pi]+=(extra_players[pi].x+16-cx_off-extra_cam_x[pi])*follow;
             extra_cam_y[pi]+=(zc_map_height()*32-extra_players[pi].y-16-cy_off-extra_cam_y[pi])*follow;
         }
+        /* Original Enemy.java: boss death reopens the House boss door for everyone, whoever landed the kill. */
+        if(world.map_id==ZC_MAP_HOUSE&&world.boss_defeated){game.objects.boss_door_locked=0;for(int pi=0;pi<num_players-1&&pi<3;pi++)extra_players[pi].objects.boss_door_locked=0;}
         opened_doors=zc_house_tile_state(&game.objects)|(game.bookshelf_moved?(1u<<12):0u);
         bookshelf_moved_render=game.bookshelf_moved;
         int player_body=zc_player_visual_step(&player_visual,&game,dt);
@@ -2131,7 +2195,7 @@ static int run_game(int fixture){
             int total_pts=game.points;
             for(int pi=0;pi<num_players-1&&pi<3;pi++)total_pts+=extra_players[pi].points;
             draw_sprite(214,416,212,24,athena_color_new(0,0,0,90));
-            snprintf(line,sizeof line,"Wave %d (%d)  Pts %d",world.round,alive_enemies,total_pts);text_center(320,420,line,13,athena_color_new(255,235,120,128));
+            snprintf(line,sizeof line,"Wave %d (%d)  Team %d",world.round,alive_enemies,total_pts);text_center(320,420,line,13,athena_color_new(255,235,120,128));
         }
         if(wave_banner_timer>0){
             wave_banner_timer-=dt;

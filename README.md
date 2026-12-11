@@ -25,6 +25,10 @@ A native PlayStation 2 port of **Zombie Cubes** (based on version 3.0.4) built w
 
 In the **Key Minigame** (locked doors), hold **`X`** to grab the key and push the **Left Stick / D-Pad up** to insert it into the keyhole.
 
+### Video output (1080i)
+
+Hold **R2** while launching to render at **1080i** (960×540 field-rendered, so no interlace flicker; the 640×448 game is centred 1:1 with square pixels). Without R2 the game keeps its standard 640×448 mode. If the mode cannot be set the game falls back automatically.
+
 ### Local multiplayer (1P–4P Split-Screen)
 
 Supports **1 to 4 local players** in offline co-op split-screen via PS2 controller ports, **PS2 Multitap** (native `mtapman`), or USB/Bluetooth controllers supported by AthenaENV:
