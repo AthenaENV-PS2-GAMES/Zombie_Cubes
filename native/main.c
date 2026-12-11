@@ -1068,7 +1068,7 @@ static int run_game(int fixture){
     if(fixture>=22&&fixture<=28){
         num_players=2;player_joined[1]=1;active_pads[0]=0;active_pads[1]=1;
         world.spawn_timer=3600;world.left=1000; /* no spawns (timer) and no new round, which would auto-revive */
-        game.points=5000;extra_players[0].points=5000;
+        game.points=10000;
         extra_players[0].x=game.x+40.f;
         if(fixture==22){extra_players[0].x=game.x-96.f;zc_world_add_barrel(&world,game.x+104.f,game.y,1);}
         if(fixture==23){game.hp=0;zc_player_visual_death(&player_visual,0);}
@@ -1894,6 +1894,7 @@ static int run_game(int fixture){
             if(fixture==12&&in.action&&n==0&&!projectile_stage){game.bullets[5]=(ZCBullet){.x=1744,.y=1156,.dy=20,.active=1,.order=1};game.bullets[4]=(ZCBullet){.x=1744,.y=1156,.dy=-20,.active=1,.order=2};game.bullets[0]=(ZCBullet){.x=1744,.y=1156,.dy=-20,.active=1,.order=3};game.bullet_serial=3;projectile_stage=1;}
             if(fixture==13&&in.action&&n==0&&!smoke_stage){game.bullets[0]=(ZCBullet){.x=1072,.y=708,.dy=20,.active=1,.order=1};game.bullet_serial=1;smoke_stage=3;}
             if(fixture==14&&in.action&&n==0&&!gore_stage){game.bullets[0]=(ZCBullet){.x=1104,.y=624,.dx=20,.active=1,.order=1};game.bullet_serial=1;gore_stage=1;}
+            for(int pi=0;pi<3;pi++)extra_players[pi].wallet=(num_players>1)?&game.points:NULL;
             world.extra_players=(num_players>1)?extra_players:NULL;
             world.extra_player_count=(num_players>1)?(num_players-1):0;
             zc_world_step(&world,&game,in);
@@ -1971,7 +1972,7 @@ static int run_game(int fixture){
             ZCGame *pl[2]={&game,&extra_players[0]};
             for(int i=0;i<2;i++){
                 int wp=pl[i]->weapons.slots[pl[i]->weapons.active].id;
-                if(pl[i]->points!=pts[i]||wp!=wid[i]){printf("ZC_COOP buy p=%d points=%d weapon=%d slots=%d\n",i+1,pl[i]->points,wp,pl[i]->weapons.count);pts[i]=pl[i]->points;wid[i]=wp;}
+                if(*ZC_WALLET(pl[i])!=pts[i]||wp!=wid[i]){printf("ZC_COOP buy p=%d points=%d weapon=%d slots=%d\n",i+1,*ZC_WALLET(pl[i]),wp,pl[i]->weapons.count);pts[i]=*ZC_WALLET(pl[i]);wid[i]=wp;}
                 if(pl[i]->hp!=hpv[i]){printf("ZC_COOP hp p=%d hp=%d\n",i+1,pl[i]->hp);hpv[i]=pl[i]->hp;}
             }
             int be=0;for(ZCBarrel *b=world.barrels;b;b=b->next)be+=b->exploding!=0;
@@ -2110,7 +2111,7 @@ static int run_game(int fixture){
                 for(int i=0;i<gp->power.armor;i++)athena_image_draw(power_atlas,hx+i*22,hy,20,20,224,96,256,128,0,white);
                 const ZCWeaponSlot *sp_sl=&gp->weapons.slots[gp->weapons.active];
                 const ZCWeaponSpec *sp_w=zc_weapon_spec(sp_sl->id);
-                char pl[48];snprintf(pl,sizeof pl,"P%d $%d %s %d/%d",pi+2,gp->points,sp_w->name,gp->magazine,gp->reserve);
+                char pl[48];snprintf(pl,sizeof pl,"P%d $%d %s %d/%d",pi+2,*ZC_WALLET(gp),sp_w->name,gp->magazine,gp->reserve);
                 ui_nine_patch(hx+96,hy-2,210,24,105,37,2.f,athena_color_new(255,255,255,96));
                 text_center(hx+201,hy+3,pl,10,white);
                 if(gp->hp<=0)text_center(hx+152,hy+96,"DOWN - Partner X to revive",12,athena_color_new(255,100,100,128));
@@ -2123,7 +2124,7 @@ static int run_game(int fixture){
                 char sb3[64];
                 snprintf(sb3,sizeof sb3,"Wave %d",world.round);text_center(480,296,sb3,17,white);
                 snprintf(sb3,sizeof sb3,"Team Kills: %d",world.kills);text_center(480,328,sb3,16,white);
-                snprintf(sb3,sizeof sb3,"Team Pts: %d",game.points+extra_players[0].points+extra_players[1].points);text_center(480,360,sb3,16,athena_color_new(110,245,120,128));
+                snprintf(sb3,sizeof sb3,"Team Pts: %d",game.points);text_center(480,360,sb3,16,athena_color_new(110,245,120,128));
             }
         }
         for(int i=0;i<3;i++)athena_image_draw(entities,12+i*24,8,22,22,0,i<game.hp?64:96,32,i<game.hp?96:128,0,white);
@@ -2193,7 +2194,6 @@ static int run_game(int fixture){
             ui_nine_patch(104,6,210,24,105,37,2.f,athena_color_new(255,255,255,96));
             text_center(209,11,line,10,white);
             int total_pts=game.points;
-            for(int pi=0;pi<num_players-1&&pi<3;pi++)total_pts+=extra_players[pi].points;
             draw_sprite(214,416,212,24,athena_color_new(0,0,0,90));
             snprintf(line,sizeof line,"Wave %d (%d)  Team %d",world.round,alive_enemies,total_pts);text_center(320,420,line,13,athena_color_new(255,235,120,128));
         }
@@ -2260,7 +2260,6 @@ static int run_game(int fixture){
         if(game_over.active&&game_over.time>=5.25f){
             char rb[80];
             int total_pts=game.points;
-            for(int pi=0;pi<num_players-1&&pi<3;pi++)total_pts+=extra_players[pi].points;
             /* Animate XP bar filling & Level-Up flash matching GameScreen.renderXPBarGameOverStuff */
             if(fixture==0&&go_xp_remaining>0){
                 int step_xp=go_xp_remaining>=1000?25:(go_xp_remaining>=200?10:4);

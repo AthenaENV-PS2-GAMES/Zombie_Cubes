@@ -362,7 +362,7 @@ void zc_game_advance_menu_time(ZCGame *g,float delta){
 void zc_game_add_points(ZCGame *g,int points){
  int mult=zc_power_active(&g->power,2)?2:1;
  if(g->weapons.count>0&&g->weapons.slots[g->weapons.active].id==ZC_WEP_UZI&&g->weapons.slots[g->weapons.active].upgraded&&mult==1)mult=2;
- g->points+=points*mult;
+ *ZC_WALLET(g)+=points*mult;
 }
 void zc_game_collect_power(ZCGame *g,int id){
  if(!zc_power_collect(&g->power,id,g->time))return;

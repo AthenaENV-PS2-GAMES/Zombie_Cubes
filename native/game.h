@@ -24,6 +24,7 @@ typedef struct {
 typedef struct {
     float x,y,aim_x,aim_y,time,shot_timer,reload_timer,hit_timer;
     int hp,magazine,reserve,points,reloading,floor;
+    int *wallet; /* Co-op: shared team wallet (P1's points) for P2..P4; NULL = own points. Transient, never serialized. */
     float stairs_timer;
     uint32_t bullet_serial;
     ZCBullet bullets[ZC_BULLETS];
@@ -32,6 +33,7 @@ typedef struct {
     ZCWeaponInventory weapons;
     int32_t bookshelf_moved,boosters;
 } ZCGame;
+#define ZC_WALLET(g) ((g)->wallet?(g)->wallet:&(g)->points)
 typedef struct { float move_x,move_y,aim_x,aim_y; int fire,reload,action,switch_weapon; } ZCInput;
 void zc_game_sync_weapon(ZCGame *g);
 void zc_game_equip_weapon(ZCGame *g,int id,int upgraded);

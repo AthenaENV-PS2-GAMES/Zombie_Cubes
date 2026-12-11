@@ -93,6 +93,15 @@ static int player_damage(ZCWorld *w,ZCGame *g,int explosive){
  return hit;
 }
 /* Explosions and hazards hurt every living player, not just the one that caused them. */
+/* Cracked walls are shared world state: in co-op the House mask lives in P1's objects, so a blast
+ * caused by any player must write there (extra players' copies are re-synced from P1 every step). */
+static void blast_wall(ZCWorld *w,ZCGame *g,float x,float y){
+ if(w->map_id==ZC_MAP_HOUSE){
+  ZCGame *p1=w->p1?w->p1:g;
+  zc_house_blast_wall(&p1->objects,x,y);
+  if(g!=p1)g->objects.destroyed_walls=p1->objects.destroyed_walls;
+ }else zc_map_blast_cracked(x,y);
+}
 static void blast_players(ZCWorld *w,ZCGame *src,float x,float y){
  ZCGame *p1=w->p1?w->p1:src;
  if(p1->hp>0&&overlaps(x,y,128,p1->x,p1->y,32))player_damage(w,p1,1);
@@ -142,8 +151,7 @@ void zc_world_hit(ZCWorld *w,ZCGame *g,ZCWorldEnemy *n,float damage){
         for(ZCWorldEnemy *other=w->enemies;other;other=other->next){ZCEnemyState *o=&other->enemy.state;
             if(!o->dead&&overlaps(e->x-46,e->y-16,128,o->x,o->y,o->type==4?16:32))zc_world_hit(w,g,other,15);
         }
-        if(w->map_id==ZC_MAP_HOUSE)zc_house_blast_wall(&g->objects,e->x,e->y);
-        else zc_map_blast_cracked(e->x,e->y);
+        blast_wall(w,g,e->x,e->y);
     }
 }
 int zc_world_add_barrel(ZCWorld *w,float x,float y,int loaded){
@@ -164,55 +172,40 @@ void zc_world_explode_barrel(ZCWorld *w,ZCGame *g,ZCBarrel *b){
  }
  b->exploding=1;
  blast_players(w,g,b->x-46,b->y-16);
- if(w->map_id==ZC_MAP_HOUSE)zc_house_blast_wall(&g->objects,b->x,b->y);
- else zc_map_blast_cracked(b->x,b->y);
+ blast_wall(w,g,b->x,b->y);
  if(w->sound)w->sound(w->sound_context,ZC_SOUND_EXPLOSION,.5f);
  for(ZCBarrel *other=w->barrels;other;other=other->next)
   if(other!=b&&barrel_overlap(other,b->x-46,b->y-16,128))zc_world_explode_barrel(w,g,other);
 }
-/* Doors are shared world objects: in co-op the price is paid from the buyer's wallet first, then teammates'. */
+/* Co-op uses one shared team wallet (P1's points): every kill pays into it and every purchase is taken from it. */
 static ZCDoorResult team_door(ZCWorld *w,ZCGame *p1,ZCGame *buyer,int id){
-    int n=(w->extra_players&&w->extra_player_count>0)?w->extra_player_count:0;
-    if(n==0)return zc_house_door_action(&p1->objects,id,buyer->x,buyer->y,&buyer->points);
-    int total=p1->points;for(int i=0;i<n;i++)total+=w->extra_players[i].points;
-    int pool=total;ZCDoorResult r=zc_house_door_action(&p1->objects,id,buyer->x,buyer->y,&pool);
-    int spent=total-pool;
-    if(spent>0){
-        ZCGame *order[5];int c=0;order[c++]=buyer;if(buyer!=p1)order[c++]=p1;
-        for(int i=0;i<n;i++)if(&w->extra_players[i]!=buyer)order[c++]=&w->extra_players[i];
-        for(int i=0;i<c&&spent>0;i++){int take=order[i]->points<spent?order[i]->points:spent;order[i]->points-=take;spent-=take;}
-    }
-    return r;
+    (void)w;(void)p1;
+    return zc_house_door_action(&p1->objects,id,buyer->x,buyer->y,ZC_WALLET(buyer));
 }
 static int team_pay(ZCWorld *w,ZCGame *p1,ZCGame *buyer,int cost){
-    int n=(w->extra_players&&w->extra_player_count>0)?w->extra_player_count:0;
-    int total=p1->points;for(int i=0;i<n;i++)total+=w->extra_players[i].points;
-    if(n==0)total=buyer->points;
-    if(total<cost)return 0;
-    if(n==0){buyer->points-=cost;return 1;}
-    ZCGame *order[5];int c=0;order[c++]=buyer;if(buyer!=p1)order[c++]=p1;
-    for(int i=0;i<n;i++)if(&w->extra_players[i]!=buyer)order[c++]=&w->extra_players[i];
-    for(int i=0;i<c&&cost>0;i++){int take=order[i]->points<cost?order[i]->points:cost;order[i]->points-=take;cost-=take;}
-    return 1;
+    (void)w;(void)p1;
+    int *pts=ZC_WALLET(buyer);
+    if(*pts<cost)return 0;
+    *pts-=cost;return 1;
 }
 /* SuitUpMachine, PowerUpBooster, TrapBooster, AmmoBooster: identical for every player. Returns the magazine level. */
 static int machines_use(ZCWorld *w,const ZCMapDef *def,ZCGame *g){
-    int mag_level=(g->boosters&4)?5:0;
+    int mag_level=(g->boosters&4)?5:0;int *pts=ZC_WALLET(g);
     if(overlaps(def->suit_up.x-32,def->suit_up.y-8,96,g->x,g->y,32)&&g->y<def->suit_up.y+56&&g->y+32>def->suit_up.y-8){
-        if(g->points>=2500&&g->power.armor!=2){g->points-=2500;zc_game_collect_power(g,6);if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
+        if(*pts>=2500&&g->power.armor!=2){*pts-=2500;zc_game_collect_power(g,6);if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
         else if(g->power.armor!=2&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
     }
     if(overlaps(def->power_booster.x-16,def->power_booster.y-8,64,g->x,g->y,32)){
-        if(!(g->boosters&1)&&g->points>=5000){g->points-=5000;g->boosters|=1;g->power.time_level=6;g->power.health_level=1;g->power.speed_level=5;g->power.chance_level=5;if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
+        if(!(g->boosters&1)&&*pts>=5000){*pts-=5000;g->boosters|=1;g->power.time_level=6;g->power.health_level=1;g->power.speed_level=5;g->power.chance_level=5;if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
         else if(!(g->boosters&1)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
     }
     if(overlaps(def->trap_booster.x-16,def->trap_booster.y-8,64,g->x,g->y,32)){
-        if(!(g->boosters&2)&&g->points>=5000){g->points-=5000;g->boosters|=2;for(int i=0;i<4;i++)w->upgrades.level[i]=5;if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
+        if(!(g->boosters&2)&&*pts>=5000){*pts-=5000;g->boosters|=2;for(int i=0;i<4;i++)w->upgrades.level[i]=5;if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
         else if(!(g->boosters&2)&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
     }
     if(overlaps(def->ammo_booster.x-16,def->ammo_booster.y-8,64,g->x,g->y,32)){
-        if(!(g->boosters&4)&&g->points>=5000){
-            g->points-=5000;g->boosters|=4;mag_level=5;
+        if(!(g->boosters&4)&&*pts>=5000){
+            *pts-=5000;g->boosters|=4;mag_level=5;
             for(int s=0;s<g->weapons.count;s++){
                 const ZCWeaponSpec *sp=zc_weapon_spec(g->weapons.slots[s].id);
                 int base=g->weapons.slots[s].upgraded?sp->up_max_reserve:sp->max_reserve;
@@ -230,7 +223,7 @@ static void crates_buy(ZCWorld *w,ZCGame *g,int mag_level){
     for(int i=0;i<w->crate_count&&i<ZC_MAX_CRATES;i++){
         ZCWeaponCrate *c=&w->crates[i];
         if(!zc_weapon_crate_in_range(c,g->x,g->y))continue;
-        int res=zc_weapon_crate_buy(c,&g->weapons,&g->points,g->time,random_value(w,ZC_WEP_COUNT),mag_level);
+        int res=zc_weapon_crate_buy(c,&g->weapons,ZC_WALLET(g),g->time,random_value(w,ZC_WEP_COUNT),mag_level);
         if(res>0){g->reloading=0;g->reload_timer=0;zc_game_sync_weapon(g);if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);}
         else if(res<0&&w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
     }
@@ -292,8 +285,7 @@ static void step_bullets(ZCWorld *w,ZCGame *g){
                 zc_game_add_points(g,zc_robot_hit(&w->robot,15.f));
                 if(w->robot.dead){w->boss_mode=0;w->boss_defeated=1;w->map_completed=1;w->left=0;}
             }
-            if(w->map_id==ZC_MAP_HOUSE)zc_house_blast_wall(&g->objects,rx,ry);
-            else zc_map_blast_cracked(rx,ry);
+            blast_wall(w,g,rx,ry);
             if(b->from_upgraded_bazooka)zc_world_add_mine(w,g,g->x,g->y,g->floor,0);
         }
         for(ZCBarrel *barrel=w->barrels;barrel&&b->hit_active;barrel=barrel->next)
@@ -697,7 +689,7 @@ void zc_world_tick_mines(ZCWorld *w,ZCGame *g){
    if(w->sound)w->sound(w->sound_context,ZC_SOUND_EXPLOSION,fmaxf(0,.75f-sqrtf(dx*dx+dy*dy)/2000.f));
    blast_players(w,g,m->x-46,m->y-16);
    for(ZCWorldEnemy *n=w->enemies;n;n=n->next){ZCEnemyState *e=&n->enemy.state;if(!e->dead&&overlaps(m->x-46,m->y-16,128,e->x,e->y,e->type==4?16:32))zc_world_hit(w,g,n,15+w->upgrades.level[1]);}
-   zc_house_blast_wall(&g->objects,m->x,m->y);
+   blast_wall(w,g,m->x,m->y);
   }
  }
 }
@@ -737,8 +729,8 @@ int zc_trap_upgrade_cost(const ZCWorld *w,int id){
 int zc_world_buy_trap_upgrade(ZCWorld *w,ZCGame *g,int id){
  if(id<0||id>3||!w->upgrades.power||!zc_world_upgrade_in_range(g)||w->upgrades.level[id]>=5)return 0;
  unsigned required=id==1?1:id==2?2:id==3?4:0;
- int cost=zc_trap_upgrade_cost(w,id);if((required&&!(w->crafting.discovered&required))||g->points<cost)return 0;
- g->points-=cost;w->upgrades.level[id]++;
+ int cost=zc_trap_upgrade_cost(w,id);if((required&&!(w->crafting.discovered&required))||*ZC_WALLET(g)<cost)return 0;
+ *ZC_WALLET(g)-=cost;w->upgrades.level[id]++;
  if(id==0){float max=100+w->upgrades.level[0]*20;for(int k=0;k<2;k++)for(ZCFloorTrap *t=w->floor_traps[k];t;t=t->next)t->duration=fminf(max,t->duration+20);}
  if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUY,.3f);
  return 1;
@@ -746,7 +738,7 @@ int zc_world_buy_trap_upgrade(ZCWorld *w,ZCGame *g,int id){
 int zc_world_buy_weapon_upgrade(ZCWorld *w,ZCGame *g,int slot){
  if(!w||!g||!w->upgrades.power||!zc_world_upgrade_in_range(g))return 0;
  if(slot<0||slot>=g->weapons.count)return 0;
- if(!zc_weapon_upgrade_slot(&g->weapons,slot,&g->points,(g->boosters&4)?5:0)){
+ if(!zc_weapon_upgrade_slot(&g->weapons,slot,ZC_WALLET(g),(g->boosters&4)?5:0)){
   if(w->sound)w->sound(w->sound_context,ZC_SOUND_BUZZ,.3f);
   return 0;
  }
